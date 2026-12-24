@@ -34,7 +34,7 @@ const url = (index: number) => `https://segments.invalid/${index}.ts`
   async expire(index: number) {
     TsCache.setTransportActive(false)
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('tscache', 2)
+      const request = indexedDB.open('tscache')
       request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error)
     })

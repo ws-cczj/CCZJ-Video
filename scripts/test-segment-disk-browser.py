@@ -78,7 +78,7 @@ def main():
             # A real IndexedDB read barrier: finish any restore initiated by open().
             page.evaluate('''async () => {
               const db = await new Promise((resolve, reject) => {
-                const request = indexedDB.open('tscache', 2);
+                const request = indexedDB.open('tscache');
                 request.onsuccess = () => resolve(request.result);
                 request.onerror = () => reject(request.error);
               });
