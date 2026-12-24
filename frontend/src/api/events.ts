@@ -22,6 +22,9 @@ export interface BackendEventPayloads {
     downloaded?: number
     total?: number
   }
+  'source:health-changed': { count: number }
+  'source:created': { source_key: string; name: string; api_url: string }
+  'collect:schedule-changed': { manual: boolean }
   'collect:progress': { operation_id?: string; source_key?: string; current?: number; total?: number }
   'collect:done': { operation_id?: string; source_key?: string; error?: string; mode?: string }
   'collect:log': { operation_id?: string; source_key?: string; message?: string }

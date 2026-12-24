@@ -88,7 +88,7 @@ type Session struct {
 func validKind(kind string) bool {
 	switch kind {
 	case "ui.action", "ui.error", "ui.lifecycle", "route", "request.start", "request.finish", "request.link", "backend.operation", "perf.longtask",
-		"playback_load", "first_frame", "stall", "error", "media", "playback_snapshot", "recording_start", "recording_stop", "window_state", "player_closing", "player_closed", "playback_page_closed", "player_media_load", "player_issue", "preview_started", "preview_stopped", "startup_snapshot", "activity_snapshot",
+		"playback_load", "first_frame", "stall", "error", "media", "playback_snapshot", "recording_start", "recording_stop", "window_state", "player_closing", "player_closed", "playback_page_closed", "player_media_load", "player_startup", "player_issue", "preview_started", "preview_stopped", "startup_snapshot", "activity_snapshot",
 		"short_drama_frame_capture", "short_drama_detail_ready", "short_drama_step", "short_drama_next_failed", "short_drama_prefetch_failed", "short_drama_catalog_failed", "short_drama_provider_empty":
 		return true
 	}

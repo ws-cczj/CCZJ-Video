@@ -22,7 +22,7 @@ import (
 //
 // 回填前必须先删掉归一化索引：库里躺着正是要处理的重复行，索引会当场把 UPDATE
 // 挡成 UNIQUE constraint failed，迁移因此永远过不去。索引由迁移结束后
-// runMigrations 里的 createIndexes 用新的列语义重建。
+// runMigrations 里的 createDatabaseIndexes 用新的列语义重建。
 func migrateGlobalVideoNameNorm(tx *sqlx.Tx) error {
 	exists, err := tableExists(tx, "global_video")
 	if err != nil || !exists {
@@ -111,7 +111,7 @@ func migrateDedupeGlobalVideo(tx *sqlx.Tx) error {
 		logInfo(fmt.Sprintf("合并了 %d 条重复的 global_video 记录", merged))
 	}
 	// 这里不建索引：v2 已经把旧的函数索引删掉，(name_norm, type_id) 上的
-	// 新唯一索引由迁移结束后 runMigrations 里的 createIndexes 在同一批里建回来。
+	// 新唯一索引由迁移结束后 runMigrations 里的 createDatabaseIndexes 在同一批里建回来。
 	return nil
 }
 

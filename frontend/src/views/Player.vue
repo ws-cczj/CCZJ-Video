@@ -258,15 +258,43 @@ function goBack(): void {
 }
 
 // ==================== 加载流程 ====================
-async function loadData(): Promise<void> {
-  if (pageDisposed || !sourceKey.value || (!vodId.value && !globalId.value)) return
+const loadFailure = ref('')
+let pageRequest: AbortController | undefined
+async function loadData(refresh = false): Promise<void> {
+  if (pageDisposed || pageRequest) return
+  if (!sourceKey.value || (!vodId.value && !globalId.value)) { loading.value = false; return }
+  const request = new AbortController()
+  pageRequest = request
+  const { signal } = request
   loading.value = true
+  loadFailure.value = ''
+  let timer: ReturnType<typeof setTimeout>
+  function arm() {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      if (pageRequest !== request) return
+      loadFailure.value = t(navigator.onLine === false ? 'player.offline' : 'player.errNetworkTimeout')
+      request.abort()
+      pageRequest = undefined
+      loading.value = false
+    }, navigator.onLine === false ? 1800 : 20000)
+  }
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+  window.addEventListener('offline', arm, { signal })
+  window.addEventListener('online', arm, { signal })
+  arm()
   try {
-    if (!videoStore.hasCurrentDetail(sourceKey.value, vodId.value, globalId.value)) {
-      await videoStore.loadDetail(sourceKey.value, vodId.value, false, globalId.value)
+    await sourceStore.loadSources()
+    if (signal.aborted) return
+    logPageStartup('sources_ready')
+    if (refresh || !videoStore.canReuseDetail(sourceKey.value, vodId.value, globalId.value)) {
+      await videoStore.loadDetail(sourceKey.value, vodId.value, refresh, globalId.value, signal)
     }
-    if (pageDisposed) return
-    if (!video.value) { loading.value = false; return }
+    if (signal.aborted) return
+    if (!video.value || !episodes.value.length) {
+      if (navigator.onLine === false) loadFailure.value = t('player.offline')
+      return
+    }
 
     let targetIdx = 0
     if (!isNaN(epIndexParam.value) && epIndexParam.value >= 0 && epIndexParam.value < episodes.value.length) {
@@ -274,7 +302,7 @@ async function loadData(): Promise<void> {
     } else {
       try {
         const history = (await GetRecentHistory(1)) as HistoryItem[] | null | undefined
-        if (pageDisposed) return
+        if (signal.aborted) return
         if (Array.isArray(history) && history.length > 0) {
           const last = history[0]
           // 优先按 global_id 跨源匹配，fallback 到 vod_id
@@ -286,6 +314,7 @@ async function loadData(): Promise<void> {
         }
       } catch { }
     }
+    if (signal.aborted) return
     currentEpIndex.value = targetIdx
     _playToken.value++
 
@@ -304,8 +333,15 @@ async function loadData(): Promise<void> {
 
     // 剧集加载完成后刷新播放进度（首次调用时 episodes 可能为空，此处补充）
     refreshEpProgressUI()
-  } catch { }
-  finally { loading.value = false }
+  } catch (error) {
+    if (!signal.aborted) loadFailure.value = normalizeApiError(error).message
+  } finally {
+    if (pageRequest === request) {
+      request.abort()
+      pageRequest = undefined
+      loading.value = false
+    }
+  }
 }
 
 // ==================== 源探测：先问本库，再问源站 ====================
@@ -492,9 +528,6 @@ function onVisibilityChange(): void {
 
 onMounted(async () => {
   logPageStartup('mounted')
-  await sourceStore.loadSources()
-  if (pageDisposed) return
-  logPageStartup('sources_ready')
   await loadData()
   if (pageDisposed) return
   logPageStartup('detail_ready')
@@ -536,6 +569,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   pageDisposed = true
+  pageRequest?.abort()
+  pageRequest = undefined
   sourceRequests.cancel()
   // 让在飞的源站探测结果作废：离开页面之后再回写没有意义，也会拖住退出。
   flushEpProgress()
@@ -584,7 +619,7 @@ const panelModel:PlayerPanelModel = reactive({
       <span>{{ t('common.loading') }}</span>
     </div>
 
-    <template v-else-if="currentUrl">
+    <template v-else-if="!loadFailure && currentUrl">
       <div class="player-layout cczj-flex">
         <!-- ============= 左侧视频区 ============= -->
         <div class="player-col-main cczj-flex-1 cczj-relative" @mouseenter="mouseInside = true" @pointermove="panelToggle?.approach($event)" @dblclick.stop>
@@ -619,7 +654,8 @@ const panelModel:PlayerPanelModel = reactive({
     </template>
 
     <div v-else class="player-error-page cczj-flex cczj-flex-col cczj-items-center cczj-justify-center cczj-gap-4">
-      <div class="error-msg cczj-text-lg cczj-text-muted">{{ t('player.noPlayableMedia') }}</div>
+      <div role="alert" class="error-msg cczj-text-lg cczj-text-muted">{{ loadFailure || t('player.noPlayableMedia') }}</div>
+      <Button variant="primary" size="md" @click="loadData(true)">{{ t('player.retryPlayback') }}</Button>
       <Button variant="text" size="md" @click="goBack"><span>{{ t('common.back') }}</span></Button>
     </div>
 

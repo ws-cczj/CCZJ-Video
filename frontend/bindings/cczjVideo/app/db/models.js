@@ -883,6 +883,34 @@ export class SourceHealthSample {
      * @param {Partial<SourceHealthSample>} [$$source = {}] - The source object to create the SourceHealthSample.
      */
     constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["failure_kind"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["status_code"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["retry_at"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["sample_kb"] = undefined;
+        }
         if (!("id" in $$source)) {
             /**
              * @member

@@ -14,7 +14,7 @@ import { isDanmakuProvider } from '../../constants/danmakuSources'
 const props=defineProps<{mediaKey:string;mediaTitle:string;mediaYear?:string;mediaKind?:string;episodeLabel:string;current:number;duration:number;playing:boolean;fullscreen:boolean;mobile:boolean;interactive:boolean;host?:HTMLElement;video:()=>HTMLVideoElement|null}>()
 const emit=defineEmits<{prepared:[key:string,status:string]}>()
 const {t,te}=useI18n()
-const {preferences,preferencesReady,sourcesReady,boundSourceEnabled,binding,window:comments,error,busy,status,cooldownUntil,attempts,traceId,retry}=useDanmaku({key:()=>props.mediaKey,current:()=>props.current,title:()=>props.mediaTitle,year:()=>props.mediaYear||'',kind:()=>props.mediaKind||'',episode:()=>props.episodeLabel,duration:()=>props.duration})
+const {preferences,preferencesReady,sourcesReady,boundSourceEnabled,binding,window:comments,error,busy,status,cooldownUntil,retryScheduled,attempts,traceId,retry}=useDanmaku({key:()=>props.mediaKey,current:()=>props.current,title:()=>props.mediaTitle,year:()=>props.mediaYear||'',kind:()=>props.mediaKind||'',episode:()=>props.episodeLabel,duration:()=>props.duration})
 const advanced=ref(false)
 const opened=ref(false),panel=ref<HTMLElement>(),panelLeft=ref('16px'),viewportWidth=ref(640)
 watch(()=>[opened.value,preferences.value.enabled,preferences.value.fontFamily],([open,enabled,family])=>{if((open||enabled)&&family==='sans')void ensureDanmakuTypeface()},{immediate:true})
@@ -151,7 +151,7 @@ defineExpose({open,close,back,scheduleClose,toggle,ready:preferencesReady,engage
       </details>
       </template>
       <p v-if="error" class="cczj-danmaku-error" role="alert">{{error}} <Button variant="text" :disabled="busy" @click="retry">{{t('common.retry')}}</Button></p>
-      <p v-if="cooldownUntil" class="cczj-danmaku-hint">{{t('danmaku.retryAfter',{time:new Date(cooldownUntil).toLocaleTimeString()})}}</p>
+      <p v-if="cooldownUntil" class="cczj-danmaku-hint">{{t(retryScheduled ? 'danmaku.retryFirstMatch' : 'danmaku.retryAfter',{time:new Date(cooldownUntil).toLocaleTimeString()})}}</p>
       <p v-if="comments?.stale" class="cczj-danmaku-hint">{{t('danmaku.stale')}}</p>
       <p v-if="comments?.warnings.includes('cache_write_failed')" class="cczj-danmaku-error">{{t('danmaku.cacheFailed')}}</p>
      </div>

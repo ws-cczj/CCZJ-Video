@@ -8,7 +8,7 @@ export interface DanmakuEpisode { provider: string; seriesId: string; episodeId:
 export interface DanmakuCandidate { provider: string; ref: string; title: string; year: string; kind: string }
 export interface DanmakuBindingValue { localKey: string; episode: DanmakuEpisode; offsetMs: number; confirmed: boolean }
 export interface DanmakuWindowValue { items: DanmakuItem[]; startMs: number; endMs: number; provider: string; episodeId: string; cached: boolean; stale: boolean; warnings: string[]; skipped: number }
-export interface DanmakuMatchRequest {localKey:string;title:string;year:string;kind:string;episodeLabel:string;durationMs:number;positionMs:number}
+export interface DanmakuMatchRequest {retryProviders?:string[];localKey:string;title:string;year:string;kind:string;episodeLabel:string;durationMs:number;positionMs:number}
 export interface DanmakuMatchAttempt {provider:string;status:string;code:string;retryAt:number;stage?:string;detail?:string;elapsedMs?:number}
 export interface DanmakuMatchResult {binding:DanmakuBindingValue|null;window:DanmakuWindowValue|null;attempts:DanmakuMatchAttempt[];traceId?:string}
 function integer(value: unknown,min=0,max=86400000):number{return checkedInteger(value,min,max)}
@@ -39,7 +39,7 @@ export function decodeMatch(value:unknown):DanmakuMatchResult {
 }
 export const danmakuAPI = {
   // Preserve the legacy cache arguments at the Wails boundary.
-  match:(request:DanmakuMatchRequest)=>response(()=>DanmakuMatch({...request,freshDays:0}),decodeMatch),
+  match:(request:DanmakuMatchRequest)=>response(()=>DanmakuMatch({...request,retryProviders:request.retryProviders ?? [],freshDays:0}),decodeMatch),
   binding: (key: string) => response(()=>DanmakuBinding(key),decodeBinding),
   search: (provider: string, query: string) => response(()=>DanmakuSearch(provider,query), values=> { if (!Array.isArray(values)) throw new Error('Invalid candidates'); return values.map(value => { const v = record(value); return { provider: string(v.provider), ref: string(v.ref), title: string(v.title), year: string(v.year), kind: string(v.kind) } }) }),
   episodes: (provider: string, ref: string) => response(()=>DanmakuEpisodes(provider,ref), values=> { if (!Array.isArray(values) || values.length > 5000) throw new Error('Invalid episodes'); return values.map(episode) }),

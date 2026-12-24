@@ -1,7 +1,8 @@
 import type { HlsConfig, Loader, LoaderCallbacks, LoaderConfiguration, LoaderContext } from 'hls.js'
 import { stripAdFromM3u8Text } from './ad-filter'
 import { MAX_PLAYLIST_BYTES } from './constants'
-import { getM3u8FromCache, setM3u8Cache } from './m3u8'
+import { getM3u8FromCache, loadDiskM3u8, setM3u8Cache, type PlaylistScope } from './m3u8'
+import { cacheWriteGuard } from './disk-cache'
 import { cacheDelete } from './memory-cache'
 import { beginForegroundFetch, beginPreviewFetch } from './prefetch'
 import { byteRangeOf } from './segment-key'
@@ -11,6 +12,17 @@ import { acquireSegment, newLoaderStats, SegmentFailure } from './transfer'
 
 /** HLS transport adapter. Fragments share the scheduler's transfer owner;
  * manifests and keys keep the SDK's deadline and response handling. */
+type PlaylistObserver = (data: Record<string, unknown>) => void
+
+function proxyPlaylistTiming(response: unknown): Record<string, number> {
+  if (!(response instanceof Response)) return {}
+  const header = response.headers.get('X-CCZJ-Playlist-Timing')
+  if (!header || header.length > 120 || !/^\d+(?:,\d+){6}$/.test(header)) return {}
+  const keys = ['proxy_fetch_ms', 'proxy_body_ms', 'proxy_rewrite_ms', 'proxy_connection_ms',
+    'proxy_wait_byte_ms', 'proxy_attempts', 'upstream_status']
+  return Object.fromEntries(header.split(',').map((value, index) => [keys[index], Number(value)]))
+}
+
 export class TsCacheLoader implements Loader<LoaderContext> {
   public context: LoaderContext | null = null
   public stats = newLoaderStats()
@@ -22,7 +34,9 @@ export class TsCacheLoader implements Loader<LoaderContext> {
   private release: (() => void) | null = null
   private releaseSegment: (() => void) | null = null
 
-  constructor(private readonly hlsConfig: Partial<HlsConfig>, private readonly purpose: 'playback' | 'preview' = 'playback') {}
+  constructor(private readonly hlsConfig: Partial<HlsConfig>, private readonly purpose: 'playback' | 'preview' = 'playback',
+    private readonly observePlaylist?: PlaylistObserver, private readonly playlistScope?: PlaylistScope,
+    private readonly skipPlaylistDisk?: () => boolean, private readonly received?: () => void) {}
 
   load(context: LoaderContext & { frag?: { url: string; duration: number } }, config: LoaderConfiguration, callbacks: LoaderCallbacks<LoaderContext>): void {
     if (this.destroyed) return
@@ -33,12 +47,31 @@ export class TsCacheLoader implements Loader<LoaderContext> {
     this.context = context; this.pending = true
     Object.assign(this.stats, newLoaderStats())
     this.stats.loading.start = performance.now()
-    this.onAbort = () => callbacks.onAbort?.(this.stats, context, null)
     const url = context.url || context.frag?.url || ''
     const fragment = context.type === 'media-fragment' || /\.(ts|m4s|aac)(\?|$)/i.test(url)
     const playlist = ['manifest', 'level', 'audioTrack', 'subtitleTrack'].includes(context.type) || /\.m3u8?(\?|$)/i.test(url)
     const range = fragment ? byteRangeOf(context) : null
     const playback = this.purpose === 'playback'
+    const started = this.stats.loading.start
+    const canCachePlaylist = cacheWriteGuard()
+    const reportPlaylist = (outcome: string, code: string, details?: unknown, status?: number, retained?: boolean) => {
+      if (!playlist || !this.observePlaylist) return
+      const { start, first, end } = this.stats.loading
+      const fromNetwork = !!this.network && start > 0
+      this.observePlaylist({
+        operation: context.type === 'manifest' ? 'manifest' : context.type === 'level' ? 'level' : 'other_playlist',
+        outcome, code, status, memory_hit: code === 'memory_hit', request_ms: Math.round(performance.now() - started),
+        attempts: fromNetwork ? this.stats.retry + 1 : 0,
+        first_byte_ms: fromNetwork && first >= start ? Math.round(first - start) : undefined,
+        body_ms: fromNetwork && end >= first && first > 0 ? Math.round(end - first) : undefined,
+        ...proxyPlaylistTiming(details),
+        past_origin_freshness: retained,
+      })
+    }
+    this.onAbort = () => {
+      reportPlaylist('cancelled', 'cancelled')
+      callbacks.onAbort?.(this.stats, context, null)
+    }
     const finish = () => {
       this.pending = false; this.onAbort = null
       this.release?.(); this.release = null
@@ -46,12 +79,17 @@ export class TsCacheLoader implements Loader<LoaderContext> {
     }
     const fail = (error: { code: number; text: string }, details: Parameters<LoaderCallbacks<LoaderContext>['onError']>[2] = null) => {
       if (!current()) return
+      reportPlaylist('failed', error.code > 0 ? 'http_error' : 'load_error', details, error.code)
       finish(); this.network?.destroy()
       callbacks.onError?.(error, context, details, this.stats)
     }
-    const cached = (buffer: ArrayBuffer | string) => {
+    const cached = (buffer: ArrayBuffer | string, playlistSource?: 'memory_hit' | 'disk_hit', retained?: boolean) => {
       queueMicrotask(() => {
         if (!current()) return
+        if (playlistSource && !canCachePlaylist()) {
+          void fetchNetwork()
+          return
+        }
         let data: ArrayBuffer | string
         try {
           if (buffer instanceof ArrayBuffer && buffer.byteLength === 0) throw new Error('empty cache buffer')
@@ -66,6 +104,7 @@ export class TsCacheLoader implements Loader<LoaderContext> {
         const ms = fragment ? cacheHitShapingMs(size) || size * 8000 / (this.hlsConfig.abrEwmaDefaultEstimate || 500_000) : 1
         this.stats.loading = { start: now - ms, first: now - ms, end: now }
         this.stats.loaded = this.stats.total = size
+        if (playlistSource) reportPlaylist('success', playlistSource, undefined, undefined, retained)
         finish()
         callbacks.onSuccess?.({ url, data, code: 200 }, this.stats, context, null)
       })
@@ -88,6 +127,7 @@ export class TsCacheLoader implements Loader<LoaderContext> {
         native.load(nativeContext, { ...config, loadPolicy: policy, highWaterMark: playlist ? 64 << 10 : Infinity }, {
           onProgress: (_stats, _context, data, details) => {
             if (!current() || !playlist || !(data instanceof ArrayBuffer)) return
+            if (data.byteLength) this.received?.()
             captured += data.byteLength
             if (captured > MAX_PLAYLIST_BYTES) { fail({ code: 0, text: 'playlist exceeds 16 MiB' }, details); return }
             chunks.push(new Uint8Array(data))
@@ -110,12 +150,20 @@ export class TsCacheLoader implements Loader<LoaderContext> {
               if (buffer.byteLength > MAX_PLAYLIST_BYTES) { fail({ code: 0, text: 'playlist exceeds 16 MiB' }, details); return }
               const raw = new TextDecoder().decode(buffer)
               if (!raw.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) { fail({ code: 0, text: 'not an HLS playlist' }, details); return }
-              setM3u8Cache(url, raw, details instanceof Response ? details.headers : undefined); finish()
+              const cache = setM3u8Cache(url, raw, details instanceof Response ? details.headers : undefined,
+                this.playlistScope, canCachePlaylist)
+              reportPlaylist('success', cache, details, response.code)
+              finish()
               callbacks.onSuccess?.({ ...response, data: stripAdFromM3u8Text(raw, url) }, stats, context, details)
             } else { finish(); callbacks.onSuccess?.(response, stats, context, details) }
           },
           onError: (error, _context, details) => fail(error, details),
-          onTimeout: (stats, _context, details) => { if (!current()) return; finish(); callbacks.onTimeout?.(stats, context, details) },
+          onTimeout: (stats, _context, details) => {
+            if (!current()) return
+            reportPlaylist('failed', 'timeout', details)
+            finish()
+            callbacks.onTimeout?.(stats, context, details)
+          },
         })
       } catch { fail({ code: 0, text: 'media request failed' }) }
     }
@@ -126,6 +174,7 @@ export class TsCacheLoader implements Loader<LoaderContext> {
         if (!this.release) { queueMicrotask(() => fail({ code: 0, text: 'playback has priority' })); return }
       } else this.release = beginForegroundFetch()
       const request = acquireSegment({ url, range, purpose: playback ? 'playback' : 'preview', duration: context.frag?.duration,
+        received: this.received ? () => { if (current()) this.received?.() } : undefined,
         headers: context.headers, timeoutMs: config.loadPolicy?.maxLoadTimeMs,
         progress: !range && callbacks.onProgress ? (stats, data) => {
           if (!current()) return
@@ -158,8 +207,15 @@ export class TsCacheLoader implements Loader<LoaderContext> {
       })
     } else if (playlist) {
       const text = getM3u8FromCache(url)
-      if (text) cached(stripAdFromM3u8Text(text, url))
-      else void fetchNetwork()
+      if (text) cached(stripAdFromM3u8Text(text, url), 'memory_hit')
+      else if (this.playlistScope && !this.skipPlaylistDisk?.()) {
+        const resumeAt = context.type === 'manifest' || context.type === 'level' ? this.hlsConfig.startPosition : undefined
+        void loadDiskM3u8(this.playlistScope, url, resumeAt).then(entry => {
+          if (!current()) return
+          if (entry && canCachePlaylist()) cached(stripAdFromM3u8Text(entry.text, url), 'disk_hit', entry.retained)
+          else void fetchNetwork()
+        })
+      } else void fetchNetwork()
     } else void fetchNetwork()
   }
 

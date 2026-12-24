@@ -17,6 +17,7 @@
 | 阅读源质量检查与新源复测 | [质量基准](reading-source-quality-benchmark.md) |
 | 构建与 GitHub 发布 | [发布与自动更新](releases.md) |
 | 功能与接口全景图 | [生成与操作](development.md#开发与检查)，输出同一可缩放画布，公开绑定全部归入功能链 |
+| 下版本目标 | [自定义采集接口与短剧竖屏体验](../目标/下版本待办.md) |
 | 全项目待核查范围 | [整改任务书](project-remediation.md)，其中待办需对照当前实现确认 |
 | 架构选择 | [ADR 目录](adr/) |
 

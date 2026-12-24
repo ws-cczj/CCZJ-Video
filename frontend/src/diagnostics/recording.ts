@@ -87,7 +87,8 @@ export function registerPlaybackSnapshot(snapshot: () => unknown): () => void {
 export async function recordDiagnosticEvent(kind: string,data: unknown): Promise<void> {
   const payload=data && typeof data==='object' ? data as Record<string,unknown> : {}
   const owner=recordingContext()
-  recordTimeline(kind,{name:typeof payload.operation==='string'?payload.operation:undefined,code:typeof payload.code==='string'?payload.code:undefined,outcome:kind==='error'||kind==='player_issue'||kind.endsWith('_failed')?'failed':undefined,duration_ms:typeof payload.elapsed_ms==='number'?payload.elapsed_ms:typeof payload.ms==='number'?payload.ms:undefined,resource_id:typeof payload.player_session_id==='string'?payload.player_session_id:owner.player_session_id||undefined,data:numericDiagnosticData(data)})
+  recordTimeline(kind,{name:typeof payload.operation==='string'?payload.operation:undefined,code:typeof payload.code==='string'?payload.code:undefined,outcome:kind==='error'||kind==='player_issue'||kind.endsWith('_failed')?'failed':
+    payload.outcome==='success'||payload.outcome==='failed'||payload.outcome==='cancelled'?payload.outcome:undefined,duration_ms:typeof payload.elapsed_ms==='number'?payload.elapsed_ms:typeof payload.ms==='number'?payload.ms:undefined,resource_id:typeof payload.player_session_id==='string'?payload.player_session_id:owner.player_session_id||undefined,data:numericDiagnosticData(data)})
 }
 export function disposeRecordingObserver(): void {
   observing=false;revision++;clearTimeout(timer);timer=undefined;longtasks?.disconnect();longtasks=undefined;playbackSnapshot=null

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 defineOptions({ name: 'Sources' })
-import { onMounted, onActivated, onDeactivated, onBeforeUnmount, ref, computed, watch, nextTick } from 'vue'
+import { createSceneSettledTask } from '../motion/sceneTasks'
+import { isMobileRuntime } from '../api/runtime'
+import { onBackendEvent } from '../api/events'
+import { useViewActivity } from '../composables/useViewActivity'
+import { onMounted, onBeforeUnmount, ref, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useSourceStore } from '../stores/source'
 import { useCollectStore } from '../stores/collect'
@@ -122,8 +126,12 @@ function openSchedule(key: string): void {
 
 async function saveSchedule(key: string): Promise<void> {
   const f = scheduleForms.value.get(key)
-  if (!f) return
-  await collectStore.saveSourceSchedule(key, f.enabled, f.mode, f.interval_min)
+  if (!f || f.saving) return
+  f.saving = true
+  try {
+    if (!await collectStore.saveSourceSchedule(key, f.enabled, f.mode, f.interval_min)) return
+  } finally { f.saving = false }
+  if (scheduleForms.value.get(key) !== f) return
   const set = scheduleVisible.value
   set.delete(key)
   scheduleVisible.value = new Set(set)
@@ -138,9 +146,6 @@ onMounted(async () => {
       sourceStore.loadSources(true).catch(e => {
         console.error('[Sources] loadSources failed:', e)
         errorStore.fromError(tr('errors.loadSourcesFailed'), e)
-      }),
-      collectStore.loadSchedule().catch(e => {
-        console.error('[Sources] loadSchedule failed:', e)
       }),
       // 采集适配下拉要等扩展包注册表才有内容；读不到就只显示内置适配，不打扰用户。
       pluginStore.ensureLoaded().catch(() => { })
@@ -163,12 +168,21 @@ async function refreshAll(): Promise<void> {
 // 表单与保存链路在 sources/SourceFormModal.vue，这里只决定"给谁开窗"。
 const showForm = ref(false)
 const editingSource = ref<EditSource | null>(null)
+const sourceGrid = ref<HTMLElement | null>(null)
 
 function openAdd(): void {
-  console.log('[Sources] openAdd called, showForm before:', showForm.value)
   editingSource.value = null
   showForm.value = true
-  console.log('[Sources] openAdd done, showForm after:', showForm.value)
+}
+
+async function showCreatedSource(key: string): Promise<void> {
+  if (!filteredSources.value.some(source => sk(source) === key)) {
+    search.value = ''
+    statusFilter.value = 'all'
+  }
+  await nextTick()
+  sourceGrid.value?.querySelector<HTMLElement>(`[data-collection-source="${CSS.escape(key)}"]`)
+    ?.scrollIntoView({ block: 'nearest' })
 }
 
 function openEdit(s: EditSource): void {
@@ -284,7 +298,7 @@ async function toggleParams(key: string, apiUrl: string): Promise<void> {
 // === 采集源连通性探测 ===
 // 探测戳的就是这一页在管理的源接口，所以入口和流量都只挂在这一页上：
 // 进入时探一轮，之后每分钟补一轮，离开页面立刻停表。闸门在 Go 侧，
-// 每个源最多 5 分钟一次，界面上连点不会变成对源站的压力。
+// 批量巡检和单源复查共用最近一次有效结果。
 const probingKey = ref('')
 const probingAll = ref(false)
 const autoProbing = ref(false)
@@ -305,11 +319,11 @@ function rememberProbes(list: Record<string, any>[]): void {
   const next = { ...probes.value }
   for (const probe of list) {
     if (probe && probe.source_key) {
-      const previous = next[probe.source_key]
-      // A cooldown repeats the same stored sample, not a new HTTP response.
-      // Keep its typed evidence while this page still owns the fresh result.
-      next[probe.source_key] = probe.skipped && previous?.probe_time_unix === probe.probe_time_unix
-        ? { ...probe, failure_kind: previous.failure_kind, status_code: previous.status_code }
+      if (!probe.probe_time_unix && !probe.manual_at) continue
+      if (next[probe.source_key]?.probe_time_unix > probe.probe_time_unix) continue
+      const prior = next[probe.source_key]
+      next[probe.source_key] = prior?.probe_time_unix === probe.probe_time_unix
+        ? { ...probe, manual_at: Math.max(prior?.manual_at || 0, probe.manual_at || 0), batch_at: Math.max(prior?.batch_at || 0, probe.batch_at || 0) }
         : probe
     }
   }
@@ -320,23 +334,31 @@ function slotsOf(key: string): Record<string, any>[] {
   return timelines.value[key] || []
 }
 
-// 冷却中的源额外挂一个文字提示：点阵上看不出"刚刚想探但被闸门挡了"，
-// 只留一个灰点会被读成这一页没打开过。
+const now = ref(Date.now())
+const pageActive = useViewActivity(() => true, 'committed')
+const patrolStart = createSceneSettledTask(() => pageActive.value && probeActive)
+const busy = computed(() => !!probingKey.value || probingAll.value || autoProbing.value)
 function coolingText(key: string): string {
   const probe = probeOf(key)
-  if (!probe || !probe.skipped) return ''
-  return tr('sources.probeSkipped', { sec: Number(probe.retry_after_sec) || 0 })
+  const manual = Math.ceil(((probe?.manual_at ?? 0) * 1000 - now.value) / 1000)
+  if (manual > 0) return tr('sources.manualWait', { sec: manual })
+  const remaining = Math.ceil(((probe?.batch_at ?? 0) * 1000 - now.value) / 1000)
+  return remaining > 0 ? tr('sources.probeSkipped', { sec: remaining }) : ''
 }
 
+let timelineRead = 0
 async function loadTimeline(generation = probeGeneration): Promise<void> {
+  const token = ++timelineRead
   if (!probeActive || generation !== probeGeneration) return
   try {
     const list = ((await probeRequests.run(SourceProbeTimeline)) as unknown as Record<string, any>[]) || []
     if (!probeActive || generation !== probeGeneration) return
+    if (token !== timelineRead) return
     const next: Record<string, Record<string, any>[]> = {}
     for (const timeline of list) {
       if (timeline && timeline.source_key) next[timeline.source_key] = timeline.slots || []
     }
+    rememberProbes(list.map(row => row.latest).filter(Boolean))
     timelines.value = next
   } catch (e: any) {
     if (generation === probeGeneration && normalizeApiError(e).code !== 'CANCELLED') console.error('[Sources] 探测历史读取失败', e)
@@ -344,15 +366,16 @@ async function loadTimeline(generation = probeGeneration): Promise<void> {
 }
 
 async function autoProbe(): Promise<void> {
-  if (!probeActive || autoProbing.value || probingAll.value) return
+  if (!probeActive || busy.value) return
   const generation = probeGeneration
+  const started = configurations.value
   autoProbing.value = true
   try {
     const list = ((await probeRequests.run(ProbeSources)) as unknown as Record<string, any>[]) || []
     if (!probeActive || generation !== probeGeneration) return
-    rememberProbes(list)
+    rememberProbes(list.filter(row => started.has(row.source_key) && started.get(row.source_key) === configurations.value.get(row.source_key)))
   } catch (e: any) {
-    if (generation === probeGeneration && normalizeApiError(e).code !== 'CANCELLED') console.error('[Sources] 自动探测失败', e)
+    if (generation === probeGeneration && normalizeApiError(e).code !== 'CANCELLED') errorStore.fromError(tr('sources.probeFailed'), e, 'Sources.autoProbe')
   } finally {
     if (generation === probeGeneration) { autoProbing.value = false; await loadTimeline(generation) }
   }
@@ -361,12 +384,23 @@ async function autoProbe(): Promise<void> {
 function startProbeLoop(): void {
   stopProbeLoop()
   probeActive = true
+  void collectStore.loadSchedule()
   autoProbing.value = false; probingAll.value = false; probingKey.value = ''
-  void autoProbe()
-  probeTimer = setInterval(() => void autoProbe(), PROBE_TICK_MS)
+  now.value = Date.now()
+  let next = now.value + PROBE_TICK_MS
+  if (isMobileRuntime()) void patrolStart.schedule(autoProbe)
+  else void autoProbe()
+  probeTimer = setInterval(() => {
+    now.value = Date.now()
+    if (now.value >= next && !busy.value) {
+      next = now.value + PROBE_TICK_MS
+      void autoProbe()
+    }
+  }, 1000)
 }
 
 function stopProbeLoop(): void {
+  patrolStart.cancel()
   probeActive = false; probeGeneration++; probeRequests.cancel()
   if (probeTimer) {
     clearInterval(probeTimer)
@@ -375,14 +409,17 @@ function stopProbeLoop(): void {
 }
 
 async function probeOne(key: string): Promise<void> {
-  if (!probeActive || probingKey.value || probingAll.value) return
+  if (!probeActive || busy.value) return
+  patrolStart.cancel()
   const generation = probeGeneration
+  const started = configurations.value.get(key)
   probingKey.value = key
   try {
     const probe = (await probeRequests.run(() => ProbeSource(key))) as unknown as Record<string, any>
     if (!probeActive || generation !== probeGeneration) return
+    if (!started || started !== configurations.value.get(key)) return
     if (probe) rememberProbes([probe])
-    if (probe?.skipped) {
+    if (probe?.skipped && probe.retry_after_sec > 0) {
       errorStore.info(
         tr('sources.probeCooling', { name: sourceName(key) }),
         tr('sources.probeCoolingMsg', { sec: Number(probe.retry_after_sec) || 0 }),
@@ -399,13 +436,15 @@ async function probeOne(key: string): Promise<void> {
 }
 
 async function probeAll(): Promise<void> {
-  if (!probeActive || probingAll.value || autoProbing.value) return
+  if (!probeActive || busy.value) return
+  patrolStart.cancel()
   const generation = probeGeneration
+  const started = configurations.value
   probingAll.value = true
   try {
     const list = ((await probeRequests.run(ProbeSources)) as unknown as Record<string, any>[]) || []
     if (!probeActive || generation !== probeGeneration) return
-    rememberProbes(list)
+    rememberProbes(list.filter(row => started.has(row.source_key) && started.get(row.source_key) === configurations.value.get(row.source_key)))
   } catch (e: any) {
     if (generation === probeGeneration && normalizeApiError(e).code !== 'CANCELLED') errorStore.fromError(tr('sources.probeFailed'), e, 'Sources.probeAll')
   } finally {
@@ -413,8 +452,38 @@ async function probeAll(): Promise<void> {
   }
 }
 
-onActivated(startProbeLoop)
-onDeactivated(stopProbeLoop)
+const configurations = computed(() => new Map(sourceStore.sources.map(s =>
+  [sk(s), JSON.stringify([s.api_url, s.strategy_config, s.enabled, s.auto_disabled_at])] as const)))
+let refreshPending = false
+watch(configurations, (current, previous) => {
+  const changed = new Set([...previous.keys(), ...current.keys()])
+  for (const key of changed) {
+    if (current.get(key) === previous.get(key)) continue
+    delete probes.value[key]
+    delete timelines.value[key]
+    timelineRead++
+    if (probeActive) refreshPending = true
+  }
+  if (refreshPending && !busy.value) {
+    refreshPending = false
+    if (isMobileRuntime()) void patrolStart.schedule(autoProbe)
+    else void autoProbe()
+  }
+})
+watch(busy, running => {
+  if (!running && refreshPending && probeActive) {
+    refreshPending = false
+    void autoProbe()
+  }
+})
+watch([pageActive, () => sourceStore.loaded], ([active, loaded]) => {
+  refreshPending = false
+  if (active && loaded) startProbeLoop()
+  else stopProbeLoop()
+}, { immediate: true })
+onBeforeUnmount(onBackendEvent('collect:schedule-changed', () => {
+  if (pageActive.value) void collectStore.loadSchedule()
+}))
 onBeforeUnmount(stopProbeLoop)
 </script>
 
@@ -444,7 +513,7 @@ onBeforeUnmount(stopProbeLoop)
           <Icon name="refresh" :size="14" />
           <span>{{ tr('common.refresh') }}</span>
         </Button>
-        <Button variant="secondary" size="sm" :loading="probingAll" @click="probeAll" :title="tr('sources.probeNote')">
+        <Button variant="secondary" size="sm" :loading="probingAll" :disabled="busy" @click="probeAll" :title="tr('sources.probeNote')">
           <Icon name="globe" :size="14" />
           <span>{{ tr('sources.probeAll') }}</span>
         </Button>
@@ -463,7 +532,7 @@ onBeforeUnmount(stopProbeLoop)
     <SourceGlobalSchedule />
 
     <!-- 加载中 -->
-    <div v-if="sourceStore.loading" class="content-loader">
+    <div v-if="sourceStore.loading && !sourceStore.loaded && sourceStore.sources.length === 0" class="content-loader">
       <LoadingSpinner :label="tr('sources.loadingSources')" />
     </div>
 
@@ -478,7 +547,7 @@ onBeforeUnmount(stopProbeLoop)
     </div>
 
     <!-- 源卡片网格 -->
-    <div v-else class="card-grid">
+    <div v-else ref="sourceGrid" class="card-grid">
       <SourceCard
         v-for="s in filteredSources"
         :key="sk(s)"
@@ -491,7 +560,7 @@ onBeforeUnmount(stopProbeLoop)
         :slots="slotsOf(sk(s))"
         :probe="probeOf(sk(s))"
         :cooling="coolingText(sk(s))"
-        :probe-busy="probingKey === sk(s) || probingAll"
+        :probe-busy="busy || (probeOf(sk(s))?.manual_at ?? 0) * 1000 > now"
         :is-default="sk(s) === sourceStore.currentSourceKey"
         :default-busy="defaultSourceSaving"
         :deleting="deletingKey === sk(s)"
@@ -507,7 +576,7 @@ onBeforeUnmount(stopProbeLoop)
         @probe="probeOne(sk(s))"
         @export="exportSource(sk(s))"
         @set-default="handleSetDefault(s)"
-        @edit="openEdit({ source_key: sk(s), name: s.name, api_url: s.api_url, collect_limit: s.collect_limit, collect_hours: s.collect_hours, strategy_config: s.strategy_config })"
+        @edit="openEdit({ source_key: sk(s), name: s.name, api_url: s.api_url, collect_limit: s.collect_limit, collect_hours: s.collect_hours, enabled: Number(s.enabled ?? 1), strategy_config: s.strategy_config })"
         @delete="deleteSourceConfirm(sk(s))"
         @schedule-toggle="openSchedule(sk(s))"
         @schedule-save="saveSchedule(sk(s))"
@@ -516,7 +585,7 @@ onBeforeUnmount(stopProbeLoop)
     </div>
 
     <!-- 新建/编辑弹窗 -->
-    <SourceFormModal v-model="showForm" :source="editingSource" />
+    <SourceFormModal v-model="showForm" :source="editingSource" @created="showCreatedSource" />
 
     <!-- 导入弹窗 -->
     <SourceImportModal v-model="importDialogOpen" />
@@ -638,7 +707,7 @@ onBeforeUnmount(stopProbeLoop)
 /* === 卡片网格 === */
 .card-grid {
   @apply cczj-grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
   @apply cczj-gap-8;
   align-items: start;
 }

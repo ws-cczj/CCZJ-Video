@@ -1,12 +1,13 @@
 <script setup lang="ts">
 defineOptions({ name: 'Recent' })
-import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { useSourceStore } from '../stores/source'
 import { useVideoStore } from '../stores/video'
 import { useLayoutStore } from '../stores/layout'
+import { createSceneSettledTask } from '../motion/sceneTasks'
 import { useVideoList } from '../composables/useVideoList'
 import VideoCard from '../components/VideoCard.vue'
 import Icon from '../components/Icon.vue'
@@ -37,25 +38,34 @@ function goDetail(video: any): void {
   if (sourceStore.currentSourceKey) router.push(getDetailPath(sourceStore.currentSourceKey, video))
 }
 
-// 这一页进了 KeepAlive 名单，onActivated 从此真的会触发。
-// 首次挂载由 onMounted 负责，所以用 wasDeactivated 把"刚激活"和"回访激活"分开：
-// 回访时重新拉一遍列表，否则用户离开再回来看到的还是旧数据。
-// 重拉的成本已经很低——源列表和分类都做了会话缓存，只有 recent 列表本身走一次 IPC。
-async function bootstrap(): Promise<void> {
+// 首次挂载等待来源就绪，KeepAlive 回访时刷新。隐藏期间换源只清理旧筛选和列表。
+let ready = false
+let active = true
+const returnRefresh = createSceneSettledTask(() => active && ready)
+function refresh(): void {
+  const key = sourceStore.currentSourceKey
+  if (!key || !ready || !active) return
+  void videoStore.loadTypes(key)
+  void load()
+}
+watch(() => sourceStore.currentSourceKey, () => {
+  typeId.value = ''
+  list.reset()
+  refresh()
+})
+onMounted(async () => {
   await layout.load()
   await sourceStore.loadSources()
-  const key = sourceStore.currentSourceKey
-  if (key) await videoStore.loadTypes(key)
-  await load()
-}
-let wasDeactivated = false
-onMounted(bootstrap)
-onActivated(() => {
-  if (!wasDeactivated) return
-  wasDeactivated = false
-  void bootstrap()
+  ready = true
+  refresh()
 })
-onDeactivated(() => { wasDeactivated = true })
+onActivated(() => {
+  if (active) return
+  active = true
+  void returnRefresh.schedule(refresh)
+})
+onDeactivated(() => { active = false; returnRefresh.cancel() })
+onScopeDispose(() => { active = false })
 </script>
 
 <template>
@@ -64,13 +74,13 @@ onDeactivated(() => { wasDeactivated = true })
       <div><h2 class="cczj-font-bold cczj-text-xl"><Icon name="clock" :size="18" /> {{ t('recent.title') }}</h2></div>
     </div>
     <div class="recent-tabs cczj-flex cczj-gap-2 cczj-mb-6">
-      <button v-for="item in periods" :key="item.value" class="period-tab" :class="{ active: period === item.value }" @click="period = item.value; load()">{{ item.label }}</button>
+      <button v-for="item in periods" :key="item.value" class="period-tab" :class="{ active: period === item.value }" @click="if (period !== item.value) list.reset(); period = item.value; load()">{{ item.label }}</button>
     </div>
     <div class="type-filter cczj-flex cczj-items-center cczj-flex-wrap cczj-gap-2 cczj-mb-6">
       <span class="cczj-text-sm cczj-text-muted">{{ t('home.type') }}</span>
-      <Tag v-for="item in typeOptions" :key="item.type_id || 'all'" :active="typeId === item.type_id" @click="typeId = item.type_id; load()">{{ item.name }}</Tag>
+      <Tag v-for="item in typeOptions" :key="item.type_id || 'all'" :active="typeId === item.type_id" @click="if (typeId !== item.type_id) list.reset(); typeId = item.type_id; load()">{{ item.name }}</Tag>
     </div>
-    <LoadingSpinner v-if="list.loading" size="sm" :label="t('common.loading')" />
+    <LoadingSpinner v-if="list.loading && list.videos.length === 0" size="sm" :label="t('common.loading')" />
     <EmptyState v-else-if="list.videos.length === 0" :title="t('recent.empty')" />
     <div v-else class="recent-grid" :style="gridStyle"><VideoCard v-for="video in list.videos" :key="`${video.global_id}-${video.vod_id}`" :video="video" @click="goDetail(video)" /></div>
   </div>

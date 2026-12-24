@@ -5,11 +5,12 @@ import "cczjVideo/app/model"
 
 // Payload is the versioned portable representation of one source.
 type Payload struct {
-	Version  int             `json:"version"`
-	Exported string          `json:"exported"`
-	Source   *model.Source   `json:"source"`
-	Videos   []*CatalogVideo `json:"videos"`
-	Types    []TypePayload   `json:"types"`
+	Config   *model.SourceArchiveConfig `json:"source_config,omitempty"`
+	Version  int                        `json:"version"`
+	Exported string                     `json:"exported"`
+	Source   *model.Source              `json:"source"`
+	Videos   []*CatalogVideo            `json:"videos"`
+	Types    []TypePayload              `json:"types"`
 }
 
 // CatalogVideo is the v2 portable directory projection. VodID accepts v1

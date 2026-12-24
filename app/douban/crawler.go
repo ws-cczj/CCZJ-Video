@@ -94,13 +94,6 @@ var (
 	// 格式 3：JSON 转义的链接 - href=\"https://www.douban.com/doubanapp/dispatch?uri=/tv/35426411\"
 	subjectIDRegexJSON = regexp.MustCompile(`(?i)doubanapp/dispatch\?uri=/(?:movie|tv)/(\d+)`)
 
-	// 智能搜索结果中的标题提取 - class="DouWeb-SR-subject-info-name tv">万界独尊 第一季</a>
-	smartTitleRegex = regexp.MustCompile(`(?is)<a\b[^>]*\bclass\s*=\s*["'][^"']*\bDouWeb-SR-subject-info-name\b[^"']*["'][^>]*>(.*?)</a>`)
-	// 常规搜索结果中的标题提取（title属性格式） - <a href="..." title="万界独尊 第一季">
-	regularTitleRegex = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["'][^"']*(?:movie\.douban\.com/subject/|/subject/)\d+[^"']*["'][^>]*\btitle\s*=\s*["']([^"']+)["']`)
-	// 常规搜索结果中的标题提取（文本格式） - <a ... class="title-text">权力的游戏 第一季 Game of Thrones Season 1‎ (2011)</a>
-	titleTextRegex = regexp.MustCompile(`(?is)<a\b[^>]*\bclass\s*=\s*["'][^"']*\btitle-text\b[^"']*["'][^>]*>(.*?)</a>`)
-
 	directorRegex     = regexp.MustCompile(`<span\b[^>]*\bclass\s*=\s*["'][^"']*\bpl\b[^"']*["'][^>]*>导演</span>\s*:\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\battrs\b[^"']*["'][^>]*>([\s\S]*?)</span></span>`)
 	writerRegex       = regexp.MustCompile(`<span\b[^>]*\bclass\s*=\s*["'][^"']*\bpl\b[^"']*["'][^>]*>编剧</span>\s*:\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\battrs\b[^"']*["'][^>]*>([\s\S]*?)</span></span>`)
 	actorRegex        = regexp.MustCompile(`<span\b[^>]*\bclass\s*=\s*["'][^"']*\bpl\b[^"']*["'][^>]*>主演</span>\s*:\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\battrs\b[^"']*["'][^>]*>([\s\S]*?)</span></span>`)
@@ -125,8 +118,6 @@ var (
 	// ===== 新版搜索结果解析正则（2024+ HTML 结构）=====
 	// subject ID from data-moreurl JS param: subject_id:'35861087'
 	moreurlSubjectIDRegex = regexp.MustCompile(`(?i)\bsubject_id\s*[:=]\s*(?:\\?["'])?(\d+)`)
-	// title from title-text class
-	searchTitleTextRegex = regexp.MustCompile(`(?is)<a\b[^>]*\bclass\s*=\s*["'][^"']*\btitle-text\b[^"']*["'][^>]*>(.*?)</a>`)
 	// year from title suffix: (2025)
 	searchYearRegex = regexp.MustCompile(`\((\d{4})\)\s*$`)
 	// 采集源里也有把年份直接跟在片名后面的：「战狼 2015」。豆瓣不给这种写法，
@@ -428,12 +419,9 @@ func fetchDoubanContext(ctx context.Context, urlStr string) (string, error) {
 	return html, nil
 }
 
-// fetchDoubanOnce 发一次 GET 并做状态/反爬判定。返回的 challenge 非空表示被
+// fetchDoubanOnceContext 发一次 GET 并做状态/反爬判定。返回的 challenge 非空表示被
 // sec.douban.com 验证页挡住，调用方可解题后重试；此时 err 是解题失败时要
 // 原样上报的错误。
-func fetchDoubanOnce(urlStr, requestReferer string) (doc string, challenge string, err error) {
-	return fetchDoubanOnceContext(context.Background(), urlStr, requestReferer)
-}
 func fetchDoubanOnceContext(ctx context.Context, urlStr, requestReferer string) (doc string, challenge string, err error) {
 	startTime := time.Now()
 

@@ -248,9 +248,11 @@ const (
 
 // TestStage 是"测试源"的一步。
 type TestStage struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"` // ok | skipped | failed
-	Message string `json:"message,omitempty"`
+	started      int64
+	retrySeconds int
+	Name         string `json:"name"`
+	Status       string `json:"status"` // ok | skipped | failed
+	Message      string `json:"message,omitempty"`
 	// Count 是这一步取到的条目数（搜索条数、章节数、段落数、页数）。
 	Count int `json:"count,omitempty"`
 	// Millis 是这一步的耗时。慢在哪一步是排查源问题时最常问的事。
@@ -299,7 +301,7 @@ func (s *Service) TestSource(ctx context.Context, sourceKey string) (*TestOutcom
 	}
 	for _, stage := range outcome.Stages {
 		if stage.Name == StageSearch && stage.Code == "SOURCE_GONE" {
-			if err := db.PauseMissingReadingSource(ctx, sourceKey, existing.StrategyConfig); err != nil {
+			if err := db.PauseMissingReadingSource(ctx, sourceKey, existing.StrategyConfig, sourceQualityID(string(kind), existing.ApiUrl, existing.StrategyConfig)); err != nil {
 				return nil, err
 			}
 		}
@@ -322,7 +324,7 @@ func recordSampleSearch(ctx context.Context, kind model.SourceKind, id string, o
 		if code == string(apperror.Cancelled) || code == string(apperror.Storage) || code == string(apperror.Internal) {
 			return nil
 		}
-		if err := db.RecordReadingSearchHealth(ctx, kind, id, code); err != nil {
+		if err := db.RecordReadingAttempt(ctx, kind, id, code, stage.started, stage.retrySeconds); err != nil {
 			return apperror.Wrap(apperror.Storage, err, "保存搜索观测失败")
 		}
 		return nil
@@ -335,7 +337,7 @@ func (s *Service) testResolvedSource(ctx context.Context, sourceKey string, reso
 	kind := model.SourceKind(resolved.document.Kind)
 	outcome := &TestOutcome{SourceKey: sourceKey}
 	defer func() {
-		outcome.OK = true
+		outcome.OK = ctx.Err() == nil
 		for _, stage := range outcome.Stages {
 			if stage.Status != "ok" {
 				outcome.OK = false
@@ -357,22 +359,21 @@ func (s *Service) testResolvedSource(ctx context.Context, sourceKey string, reso
 		if err != nil {
 			return 0, err
 		}
-		if len(page.Items) == 0 {
+		if page == nil || len(page.Items) == 0 {
 			// 空结果不是错误，但对"测试源"来说它意味着这个关键词在这个源上搜不到东西，
 			// 所以报成 failed 并说清是"搜到了但一条都没有"，与"请求失败"区分开。
 			return 0, apperror.New(apperror.NotFound,
 				"请求成功但没有结果；换一个 check_keyword 试试")
 		}
-		first = page.Items[0]
-		return len(page.Items), nil
+		for _, item := range page.Items {
+			if item != nil {
+				first = item
+				return len(page.Items), nil
+			}
+		}
+		return 0, apperror.New(apperror.Corrupt, "搜索结果中没有有效条目")
 	})
-	if err != nil || found == 0 {
-		outcome.OK = false
-		return outcome
-	}
-	outcome.OK = true
-
-	if first == nil {
+	if err != nil || found == 0 || ctx.Err() != nil {
 		return outcome
 	}
 	detailURL := first.URL
@@ -382,42 +383,46 @@ func (s *Service) testResolvedSource(ctx context.Context, sourceKey string, reso
 		if err != nil {
 			return 0, err
 		}
+		if item == nil {
+			return 0, apperror.New(apperror.NotFound, "没有找到作品详情")
+		}
 		tocTarget = item
 		return 1, nil
 	})
-	if tocTarget == nil {
+	if ctx.Err() != nil {
+		return outcome
+	}
+	// 详情失败已记入阶段结果。搜索项可能自带目录地址，仍可独立检查目录。
+	if err != nil {
 		tocTarget = &provider.Item{RemoteID: first.RemoteID, Title: first.Title, URL: first.URL, TocURL: first.TocURL}
 	}
 
-	var chapters []*provider.Chapter
-	count, err := timedStage(ctx, outcome, StageToc, func(ctx context.Context) (int, error) {
+	var target *provider.Chapter
+	nextURL := ""
+	_, err = timedStage(ctx, outcome, StageToc, func(ctx context.Context) (int, error) {
 		found, err := resolved.pipeline.Toc(ctx, existing.ApiUrl, tocTarget)
 		if err != nil {
 			return 0, err
 		}
-		chapters = found
+		for _, chapter := range found {
+			if chapter == nil || chapter.IsVolume {
+				continue
+			}
+			if target != nil {
+				nextURL = chapter.URL
+				break
+			}
+			target = chapter
+		}
+		if target == nil {
+			return 0, apperror.New(apperror.NotFound, "目录中没有可读章节")
+		}
 		return len(found), nil
 	})
-	if err != nil || count == 0 || len(chapters) == 0 {
+	if err != nil || ctx.Err() != nil {
 		return outcome
 	}
 
-	// 最后一步按模式分叉：小说试正文，漫画试图片列表。
-	// 挑**第一个非卷标题**的章：卷标题行没有正文，拿它试会误报失败。
-	target := chapters[0]
-	for _, chapter := range chapters {
-		if !chapter.IsVolume {
-			target = chapter
-			break
-		}
-	}
-	nextURL := ""
-	for i, chapter := range chapters {
-		if chapter == target && i+1 < len(chapters) {
-			nextURL = chapters[i+1].URL
-			break
-		}
-	}
 	if kind == model.SourceKindNovel {
 		_, _ = timedStage(ctx, outcome, StageContent, func(ctx context.Context) (int, error) {
 			content, err := resolved.pipeline.Content(ctx, existing.ApiUrl, target, nextURL)
@@ -440,13 +445,15 @@ func (s *Service) testResolvedSource(ctx context.Context, sourceKey string, reso
 		if err != nil {
 			return 0, err
 		}
-		if len(pages) == 0 {
-			return 0, apperror.New(apperror.NotFound, "没有漫画页")
+		for _, page := range pages {
+			if page != nil {
+				firstPage = page
+				return len(pages), nil
+			}
 		}
-		firstPage = pages[0]
-		return len(pages), nil
+		return 0, apperror.New(apperror.NotFound, "没有漫画页")
 	})
-	if firstPage != nil {
+	if firstPage != nil && ctx.Err() == nil {
 		_, _ = timedStage(ctx, outcome, "image", func(ctx context.Context) (int, error) {
 			imageURL := firstPage.ImageURL
 			if imageURL == "" {
@@ -470,7 +477,7 @@ func (s *Service) testResolvedSource(ctx context.Context, sourceKey string, reso
 // 失败**不中断**后续步骤：一次测试把所有坏掉的步骤一次性报出来，
 // 比"修一步、再测一次"省好几轮。
 func timedStage(ctx context.Context, outcome *TestOutcome, name string, run func(context.Context) (int, error)) (int, error) {
-	stage := &TestStage{Name: name, Status: "skipped"}
+	stage := &TestStage{Name: name, Status: "skipped", started: time.Now().UnixNano()}
 	outcome.Stages = append(outcome.Stages, stage)
 	started := time.Now()
 	count, err := run(ctx)
@@ -480,6 +487,7 @@ func timedStage(ctx context.Context, outcome *TestOutcome, name string, run func
 		public := apperror.Public(err)
 		stage.Message = public.Message
 		stage.Code = string(public.Code)
+		stage.retrySeconds = public.RetryAfterSeconds
 		var missing *provider.EndpointMissingError
 		if name == StageSearch && errors.As(err, &missing) {
 			stage.Code = "SOURCE_GONE"

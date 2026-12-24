@@ -233,7 +233,7 @@ func (s *Service) orderSearchSources(ctx context.Context, kind model.SourceKind,
 		searchRank[row.SourceKey] = 3
 		last := evidence.health[id]
 		switch {
-		case last.RetryAfter > now || check.RetryAfter > now:
+		case last.RetryAfter > now:
 			searchRank[row.SourceKey] = 5
 		case e.KnownWork:
 			searchRank[row.SourceKey] = 0

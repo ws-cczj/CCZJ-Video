@@ -46,6 +46,8 @@ export function useVideoList(options: VideoListOptions = {}) {
   const videos = ref<Video[]>([])
   const localVideos = ref<Video[]>([])
   const total = ref(0)
+  const searchPageCount = ref(1)
+  let searchPageSize = 0
   const page = ref(1)
   const nextCursor = ref('')
   const loading = ref(false)
@@ -190,12 +192,17 @@ export function useVideoList(options: VideoListOptions = {}) {
         source_key: key,
         keyword,
         page: p,
-        page_size: pageSize,
+        page_size: p > 1 && searchPageSize > 0 ? searchPageSize : pageSize,
       }))) as any
       if (settle(my)) return
       const list: Video[] = Array.isArray(resp?.videos) ? resp.videos : []
+      searchPageSize = resp?.page_size > 0 ? resp.page_size : (p === 1 ? pageSize : searchPageSize || pageSize)
+      const resultTotal = typeof resp?.total === 'number' ? resp.total : list.length
+      searchPageCount.value = resp?.page_count > 0
+        ? resp.page_count
+        : Math.max(1, Math.ceil(resultTotal / searchPageSize))
       if (p === 1) localVideos.value = Array.isArray(resp?.local_videos) ? resp.local_videos : []
-      applyPage(list, typeof resp?.total === 'number' ? resp.total : list.length, p)
+      applyPage(list, resultTotal, p)
       // 翻页后新到达的远端项可能与首屏的本地补搜重复，统一按 vod_id 去重
       const remoteIds = new Set(videos.value.map(v => String(v.vod_id ?? '')))
       localVideos.value = localVideos.value.filter(v => !remoteIds.has(String(v.vod_id ?? '')))
@@ -228,6 +235,8 @@ export function useVideoList(options: VideoListOptions = {}) {
     videos.value = []
     localVideos.value = []
     total.value = 0
+    searchPageCount.value = 1
+    searchPageSize = 0
     page.value = 1
     nextCursor.value = ''
     loading.value = false
@@ -249,6 +258,7 @@ export function useVideoList(options: VideoListOptions = {}) {
     videos,
     localVideos,
     total,
+    searchPageCount,
     page,
     nextCursor,
     loading,

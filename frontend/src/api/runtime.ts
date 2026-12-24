@@ -23,6 +23,10 @@ export function isMobileRuntime(): boolean {
 }
 
 /** Platform-specific capabilities use the initialized host, never the user agent. */
+export function isAndroidRuntime(): boolean {
+  return runtimeOS === 'android'
+}
+
 export function isIOSRuntime(): boolean {
   return runtimeOS === 'ios'
 }

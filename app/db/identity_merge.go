@@ -199,6 +199,15 @@ func (s *MediaStore) MergeIdentities(ctx context.Context, globalIDs []int64) (Id
 		return IdentityMergeChange{}, err
 	}
 
+	survivor := rows[pickMergeSurvivor(rows)].id
+	for _, row := range rows {
+		if row.id == survivor {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE global_video SET douban_rating_until=(SELECT MAX(douban_rating_until) FROM global_video WHERE id IN (?,?)) WHERE id=?`, survivor, row.id, survivor); err != nil {
+			return IdentityMergeChange{}, err
+		}
+	}
 	merged, err := mergeDupGroupContext(ctx, tx, rows)
 	if err != nil {
 		return IdentityMergeChange{}, err

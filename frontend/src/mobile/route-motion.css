@@ -77,6 +77,12 @@ html[data-motion-pages='off'] .cczj-mobile-tab-dragging .cczj-mobile-route-scene
 /* The route owns page entrance; reader-internal turns and nested loading
    indicators retain their own lifecycle. */
 .cczj-mobile-route-scene > .main-content > :not(.novel-reader):not(.comic-reader) { animation:none; }
+/* Cached sections have already entered. The scene transform remains active
+   while the section's initial opacity and stagger delay stay out of the way. */
+.cczj-mobile-shared-backdrop .cczj-mobile-route-scene
+  [data-route-entered]:is(.cczj-motion-reveal,.cczj-motion-reveal-scale,.cczj-motion-fade-in,.cczj-animate-fade-in,.cczj-animate-fade-in-up,.manga-spotlight-cover,.manga-grid .comic-card) {
+  animation:none;
+}
 /* The route owns entrance motion. Empty states must not fade again when a
    cached short-drama scene is reinserted or its source lookup completes. */
 .cczj-mobile-shared-backdrop .cczj-mobile-route-scene :is(.empty-state,.empty-icon) { animation:none; }

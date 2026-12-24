@@ -226,7 +226,7 @@ func ParseVideoWithMapping(rawData []byte, fieldMapping map[string]string) (*mod
 
 	// vod_pic 回退：列表 API 的 vod_pic 可能为空，但 vod_pic_thumb/vod_pic_screenshot/vod_pic_slide 可能有值
 	if v.VodPic == "" {
-		for _, fallback := range []string{"vod_pic_thumb", "vod_pic_screenshot", "vod_pic_slide", "vod_pic_screenshot"} {
+		for _, fallback := range []string{"vod_pic_thumb", "vod_pic_screenshot", "vod_pic_slide"} {
 			if pic, ok := rawMap[fallback]; ok && pic != nil {
 				if s := fmt.Sprintf("%v", pic); s != "" && s != "<nil>" {
 					v.VodPic = s
@@ -237,23 +237,6 @@ func ParseVideoWithMapping(rawData []byte, fieldMapping map[string]string) (*mod
 	}
 
 	return v, nil
-}
-
-// findTargetField 根据源字段名查找目标字段名
-func findTargetField(srcKey string) string {
-	if target, ok := defaultFieldAliasIndex[srcKey]; ok {
-		return target.field
-	}
-	return ""
-}
-
-// getKeys 返回 map 的所有键
-func getKeys(m map[string]interface{}) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
 }
 
 // ParseVideosWithMapping 批量解析视频（兼容 FetchResult 结构）

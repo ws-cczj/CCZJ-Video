@@ -16,6 +16,7 @@ import {
   loadDownloadState, clearDownloadState, downloadUpdateArtifact, stopUpdateDownload,
   applyUpdateDownloadProgress,
 } from '../stores/updateState'
+import { useViewActivity } from '../composables/useViewActivity'
 import { licensePending } from '../stores/licenseState'
 import Icon from './Icon.vue'
 import { Button, Modal, MotionTransition } from './ui'
@@ -38,7 +39,7 @@ const scheduling = ref(false)
 let stopDownloadProgress: (() => void) | null = null
 let stopUpdateAvailable: (() => void) | null = null
 let checkRequest: ReturnType<typeof CheckUpdate> | null = null
-let pendingPollTimer: ReturnType<typeof setTimeout> | undefined
+const pollActive = useViewActivity(() => !licensePending.value)
 let disposed = false
 let planGeneration = 0
 let presentationGeneration = 0
@@ -351,41 +352,39 @@ onMounted(async () => {
   updateController.checkUpdate = doCheckUpdate
   updateController.openModal = () => { updateModalOpen.value = true }
 
-  // 重试轮询待处理更新（Go 网络检查可能耗时较长）
-  let pollRetries = 0
-  const maxPollRetries = 15
-  const pollInterval = 5000
-
-  const pollPending = async () => {
-    if (disposed) return
-    // 条款还没同意时不弹更新窗，也不消耗重试次数：等用户答复完再接着轮。
-    if (licensePending.value) {
-      pendingPollTimer = setTimeout(pollPending, pollInterval)
-      return
+  // The backend event is primary. Poll only to recover a missed startup event.
+  let attempts = 0
+  watch(pollActive, (active, _, cleanup) => {
+    if (!active) return
+    const scope = createRequestScope()
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const busy = () => stopped || disposed || !pollActive.value || updateModalOpen.value ||
+      updateDownloading.value || updateDownloaded.value || dismissedVersion || updateChecking.value || installing.value
+    function schedule() {
+      if (!busy() && attempts < 15) timer = setTimeout(poll, 5000)
     }
-    if (updateModalOpen.value || updateDownloading.value || updateDownloaded.value || dismissedVersion || updateChecking.value || pollRetries >= maxPollRetries) return
-    pollRetries++
-    try {
-      const pending = await reads.run(GetPendingUpdateInfo)
-      if (disposed || updateDownloading.value || updateDownloaded.value || dismissedVersion || updateChecking.value) return
-      if (pending && pending.has_update) {
-        const generation = ++presentationGeneration
-        checkFailed.value = false
-        updateInfo.value = pending
-        // 检查是否有已下载的安装包
-        await checkAlreadyDownloaded(pending)
-        if (disposed || updateInfo.value !== pending || generation !== presentationGeneration) return
-        updateModalOpen.value = true
-        return
-      }
-    } catch { /* ignore */ }
-    if (!disposed && pollRetries < maxPollRetries) {
-      pendingPollTimer = setTimeout(pollPending, pollInterval)
+    async function poll() {
+      if (busy()) return
+      const generation = presentationGeneration
+      attempts++
+      try {
+        const pending = await scope.run(GetPendingUpdateInfo)
+        if (busy() || generation !== presentationGeneration) return
+        if (pending?.has_update) {
+          onUpdateAvailable(pending)
+          return
+        }
+      } catch { /* Retry transient bridge failures within the startup budget. */ }
+      schedule()
     }
-  }
-
-  // 延迟 5 秒后开始首次轮询
-  pendingPollTimer = setTimeout(pollPending, pollInterval)
+    cleanup(() => {
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      scope.cancel()
+    })
+    schedule()
+  }, { immediate: true })
 })
 
 onUnmounted(() => {
@@ -393,7 +392,6 @@ onUnmounted(() => {
   stopUpdateDownload()
   reads.cancel()
   if (updateController.checkUpdate === doCheckUpdate) updateController.checkUpdate = null
-  if (pendingPollTimer !== undefined) clearTimeout(pendingPollTimer)
   void checkRequest?.cancel()
   if (checkRequest) updateChecking.value = false
   checkRequest = null

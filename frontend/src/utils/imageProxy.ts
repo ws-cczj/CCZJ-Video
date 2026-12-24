@@ -1,9 +1,18 @@
+import { subscribeRead, type SharedRead } from './sharedRead'
+import { normalizeApiError } from '../api/errors'
 import { CCZJ } from '../constants/cczj'
-import { readStorageRecord } from '../platform/storage'
+import { readStorageRecord, trimStorageRecord } from '../platform/storage'
 import { createDebouncedWriter } from '../platform/debouncedWrite'
 
 const imageProxyCache = new Map<string, string>()
-const imageProxyPending = new Map<string, Promise<string>>()
+type PendingImage = SharedRead<string> & { cancel?: () => void }
+const imageProxyPending = new Map<string, PendingImage>()
+function subscribe(url: string, entry: PendingImage, signal?: AbortSignal) {
+  return subscribeRead(entry, signal, '', () => {
+    if (imageProxyPending.get(url) === entry) imageProxyPending.delete(url)
+    entry.cancel?.()
+  })
+}
 // A failed proxy attempt should not fall back to the remote URL: doing so lets
 // every <img> trigger another CDN request and surface a noisy 418. Keep a
 // short failure cooldown so a later mount can recover from transient outages.
@@ -25,7 +34,7 @@ const IMAGE_PROXY_MEMORY_MAX = 80
 const IMAGE_PROXY_MEMORY_MAX_BYTES = 8 * 1024 * 1024
 let imageProxyMemoryBytes = 0
 const IMAGE_PROXY_FAILURE_MAX = 256
-const IMAGE_PROXY_FAILURE_TTL = 5 * 60 * 1000
+
 
 interface StoredImageProxy { value: string; accessed: number }
 
@@ -34,34 +43,13 @@ interface StoredImageProxy { value: string; accessed: number }
 // ——首屏铺几十张海报就是几十轮全量序列化。现在常驻内存一份，落盘合并成防抖一次。
 let memStoredProxy: Record<string, StoredImageProxy> | null = null
 
-function proxyEntrySize(entry: StoredImageProxy): number {
-  // data URL 是 base64，字符数即字节数量级；键本身也占额度。
-  return entry.value.length + 64
+function proxyEntrySize(url: string, value: string): number {
+  return (url.length + value.length + 64) * 2
 }
 
-// 两个上限一起收敛：先按条数，再按字节，都从最久未访问的冷条目开始丢。
 function trimStoredProxies(all: Record<string, StoredImageProxy>): boolean {
-  const keys = Object.keys(all)
-  if (keys.length <= IMAGE_PROXY_MAX) {
-    let bytes = 0
-    for (const k of keys) bytes += proxyEntrySize(all[k])
-    if (bytes <= IMAGE_PROXY_MAX_BYTES) return false
-  }
-  keys.sort((a, b) => all[a].accessed - all[b].accessed)
-  let dropped = false
-  while (keys.length > IMAGE_PROXY_MAX) {
-    delete all[keys.shift()!]
-    dropped = true
-  }
-  let bytes = 0
-  for (const k of keys) bytes += proxyEntrySize(all[k])
-  while (bytes > IMAGE_PROXY_MAX_BYTES && keys.length > 0) {
-    const k = keys.shift()!
-    bytes -= proxyEntrySize(all[k])
-    delete all[k]
-    dropped = true
-  }
-  return dropped
+  return trimStorageRecord(all, { count: IMAGE_PROXY_MAX, bytes: IMAGE_PROXY_MAX_BYTES },
+    (url, row) => proxyEntrySize(url, row.value), (a, b) => b.accessed - a.accessed)
 }
 
 function storedProxies(): Record<string, StoredImageProxy> {
@@ -104,7 +92,12 @@ export function imageProxyStats(): {
 function readStoredImageProxy(url: string): string {
   const all = storedProxies()
   const item = all[url]
-  if (!item || Date.now() - item.accessed > IMAGE_PROXY_TTL) return ''
+  if (!item) return ''
+  if (Date.now() - item.accessed > IMAGE_PROXY_TTL) {
+    delete all[url]
+    persistStoredProxy.schedule()
+    return ''
+  }
   item.accessed = Date.now()
   persistStoredProxy.schedule()
   return item.value
@@ -112,7 +105,7 @@ function readStoredImageProxy(url: string): string {
 
 function writeStoredImageProxy(url: string, value: string): void {
   // 单条超出持久预算不落盘；内存层也有独立的字节预算。
-  if (value.length > IMAGE_PROXY_MAX_BYTES) return
+  if (proxyEntrySize(url, value) + 64 > IMAGE_PROXY_MAX_BYTES) return
   const all = storedProxies()
   all[url] = { value, accessed: Date.now() }
   trimStoredProxies(all)
@@ -140,8 +133,8 @@ function rememberProxiedImage(url: string, value: string): void {
 }
 
 /** Cache hits are synchronous so an in-view image can set its source in the current render. */
-export function resolveProxiedImageUrl(originalUrl: string): string | Promise<string> {
-  if (!originalUrl) return ''
+export function resolveProxiedImageUrl(originalUrl: string, signal?: AbortSignal): string | Promise<string> {
+  if (!originalUrl || signal?.aborted) return ''
   const cached = imageProxyCache.get(originalUrl)
   if (cached !== undefined) {
     imageProxyCounters.memoryHits++
@@ -157,31 +150,40 @@ export function resolveProxiedImageUrl(originalUrl: string): string | Promise<st
     return stored
   }
   const failedAt = imageProxyFallbackCache.get(originalUrl)
-  if (failedAt && Date.now() - failedAt < IMAGE_PROXY_FAILURE_TTL) return ''
+  if (failedAt && Date.now() < failedAt) return ''
   if (failedAt) imageProxyFallbackCache.delete(originalUrl)
   const pending = imageProxyPending.get(originalUrl)
-  if (pending) return pending
-
-  const request = (async () => {
+  if (pending) return subscribe(originalUrl, pending, signal)
+  const entry: PendingImage = { promise: Promise.resolve(''), readers: 0 }
+  imageProxyPending.set(originalUrl, entry)
+  entry.promise = (async () => {
     imageProxyCounters.fetches++
     try {
       const { ProxyImage } = await import('../api/app')
-      const result = await ProxyImage(originalUrl)
+      if (!entry.readers) return ''
+      const request = ProxyImage(originalUrl)
+      entry.cancel = () => { void Promise.resolve(request.cancel()).catch(() => {}) }
+      const result = await request
+      if (!entry.readers) return ''
       if (result && result.startsWith('data:')) {
         rememberProxiedImage(originalUrl, result)
         writeStoredImageProxy(originalUrl, result)
         return result
       }
-    } catch { }
+    } catch (error) {
+      const failure = normalizeApiError(error)
+      if (!entry.readers || failure.code === 'CANCELLED') return ''
+      if (failure.retryAfterSeconds) imageProxyFallbackCache.set(originalUrl, Date.now() + failure.retryAfterSeconds * 1000)
+    }
     imageProxyCounters.failures++
-    imageProxyFallbackCache.set(originalUrl, Date.now())
     while (imageProxyFallbackCache.size > IMAGE_PROXY_FAILURE_MAX) {
       imageProxyFallbackCache.delete(imageProxyFallbackCache.keys().next().value!)
     }
     return ''
-  })().finally(() => { imageProxyPending.delete(originalUrl) })
-  imageProxyPending.set(originalUrl, request)
-  return request
+  })().finally(() => {
+    if (imageProxyPending.get(originalUrl) === entry) imageProxyPending.delete(originalUrl)
+  })
+  return subscribe(originalUrl, entry, signal)
 }
 
 export async function getProxiedImageUrl(originalUrl: string): Promise<string> {

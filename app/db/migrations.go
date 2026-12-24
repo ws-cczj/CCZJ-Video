@@ -32,7 +32,7 @@ var migrations = []migration{
 	{version: 1, note: "采集游标表：per-source 增量水位线", apply: migrateCollectCursor},
 	{version: 2, note: "global_video 归一化列 name_norm：按 Go 侧唯一实现回填", apply: migrateGlobalVideoNameNorm},
 	{version: 3, note: "合并归一化后重复的 global_video，并改指收藏/历史/目录", apply: migrateDedupeGlobalVideo},
-	{version: 4, note: "作废旧索引，交给 createIndexes 按 EXPLAIN 结果重建", apply: migrateRebuildIndexes},
+	{version: 4, note: "作废旧索引，交给 createDatabaseIndexes 按 EXPLAIN 结果重建", apply: migrateRebuildIndexes},
 	{version: 5, note: "global_video 补 douban_last_attempt_at：豆瓣队列改为轮转", apply: migrateDoubanAttemptClock},
 	{version: 6, note: "源健康度样本表：采集与巡检结果从此有历史", apply: migrateSourceHealth},
 	{version: 7, note: "地区写法归一：中国大陆/内地→大陆、中国香港→香港、美国网络→美国", apply: migrateNormalizeAreaValues},
@@ -71,6 +71,27 @@ var migrations = []migration{
 		return err
 	}},
 	{version: 27, note: "同一作品各集共享弹幕搜索冷却与连续失败次数", apply: migrateDanmakuSearchFailures},
+	{version: 28, note: "保存巡检结果和重试期限，分离豆瓣评分与搜索等待", apply: func(tx *sqlx.Tx) error {
+		if err := addColumnIfMissing(tx, "reading_search_health", "attempt_ns", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		for _, col := range []struct{ name, def string }{
+			{"failure_kind", "TEXT NOT NULL DEFAULT ''"}, {"http_status", "INTEGER NOT NULL DEFAULT 0"}, {"retry_at", "INTEGER NOT NULL DEFAULT 0"}, {"sample_kb", "INTEGER NOT NULL DEFAULT 0"},
+		} {
+			if err := addColumnIfMissing(tx, "source_health", col.name, col.def); err != nil {
+				return err
+			}
+		}
+		exists, err := tableExists(tx, "global_video")
+		if err != nil || !exists {
+			return err
+		}
+		if err = addColumnIfMissing(tx, "global_video", "douban_rating_until", "DATETIME DEFAULT NULL"); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE global_video SET douban_rating_until=douban_cooldown_until,douban_cooldown_until=NULL WHERE douban_cooldown_until IS NOT NULL AND COALESCE(douban_id,'')<>'' AND COALESCE(douban_search_failures,0)=0`)
+		return err
+	}},
 }
 
 func migrateDefaultTypePolicy(tx *sqlx.Tx) error {
@@ -106,7 +127,7 @@ func migrateDoubanAttemptClock(tx *sqlx.Tx) error {
 	return addColumnIfMissing(tx, "global_video", doubanAttemptColumn, "DATETIME DEFAULT NULL")
 }
 
-// migrateRebuildIndexes 只删索引，随后的 createIndexes 负责重建。两条都有实测依据：
+// migrateRebuildIndexes 只删索引，随后的 createDatabaseIndexes 负责重建。两条都有实测依据：
 // idx_fav_global 与 favorites 的 UNIQUE(global_id, source_key, vod_id) 自动索引左前缀
 // 完全重复，白付一次写入；idx_gv_douban_id 建成了局部索引 (WHERE douban_id != ”)，
 // 而按豆瓣 ID 查是 `douban_id = ?`，SQLite 证明不了占位符非空，于是全程扫表。

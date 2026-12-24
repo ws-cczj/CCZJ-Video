@@ -75,15 +75,12 @@ func (s *Service) MergeLegacyContext(ctx context.Context, legacyDir string) (Res
 	return s.ImportContext(ctx, payload, "legacy:"+legacyDir)
 }
 
-// readLegacyPayload 逐项读旧库，某一项读不出只丢那一项：2.0.x 的库里可能没有
+// readLegacyPayloadContext 逐项读旧库，某一项读不出只丢那一项：2.0.x 的库里可能没有
 // 后来才加的列，为了「海报元数据读不出」把收藏和历史一起放弃是不划算的。
 // 全都读不出才算失败。
 //
 // 设置一概不读：那是一份可能停在几个版本之前的偏好，把用户现在的主题、数据新鲜度
 // 之类盖掉，比少带几项设置糟得多。
-func readLegacyPayload(legacyDir string) (Payload, error) {
-	return readLegacyPayloadContext(context.Background(), legacyDir)
-}
 func readLegacyPayloadContext(ctx context.Context, legacyDir string) (Payload, error) {
 	payload := Payload{
 		Kind:     payloadKind,
@@ -129,14 +126,11 @@ func readLegacyPayloadContext(ctx context.Context, legacyDir string) (Payload, e
 	return payload, nil
 }
 
-// withLegacyDB 以只读方式打开旧数据目录里的库。
+// withLegacyDBContext 以只读方式打开旧数据目录里的库。
 //
 // 先原地打开：旧库可能有几百 MB，为了给合并读几张表先整份复制一遍，界面会当场
 // 卡住。原地打不开（目录只读、或 -wal 待恢复却没处写 -shm）才退回临时副本——
 // 与归档恢复同一条底线：绝不改用户那份旧库。
-func withLegacyDB(legacyDir string, fn func(*sqlx.DB) error) error {
-	return withLegacyDBContext(context.Background(), legacyDir, fn)
-}
 func withLegacyDBContext(ctx context.Context, legacyDir string, fn func(*sqlx.DB) error) error {
 	if legacyDir == "" {
 		return apperror.New(apperror.Validation, "没有旧数据目录可读")

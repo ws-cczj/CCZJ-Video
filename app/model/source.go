@@ -108,14 +108,42 @@ type ScheduleConfig struct {
 	IntervalMin int         `json:"interval_min"` // 采集间隔（分钟），最小 5 分钟
 }
 
+// SourceArchiveConfig carries the two database-only columns across exports.
+// A missing config denotes an older file and preserves the local columns.
+type SourceArchiveConfig struct {
+	Advanced string `json:"adv_config"`
+	Schedule string `json:"schedule_config"`
+}
+
+func (s *Source) ArchiveConfig() SourceArchiveConfig {
+	return SourceArchiveConfig{Advanced: s.AdvConfigRaw, Schedule: s.ScheduleCfgRaw}
+}
+func (c SourceArchiveConfig) Restore(s *Source) error {
+	var advanced AdvConfig
+	var schedule ScheduleConfig
+	if c.Advanced != "" && json.Unmarshal([]byte(c.Advanced), &advanced) != nil {
+		return apperror.New(apperror.Corrupt, "来源高级配置无效")
+	}
+	if c.Schedule != "" && json.Unmarshal([]byte(c.Schedule), &schedule) != nil {
+		return apperror.New(apperror.Corrupt, "来源定时配置无效")
+	}
+	if schedule.Enabled && (schedule.IntervalMin < 1 || schedule.IntervalMin > int((1<<63-1)/60000000000) || schedule.Mode != "" && schedule.Mode != CollectModeFull && schedule.Mode != CollectModeIncremental && schedule.Mode != CollectModeOnce) {
+		return apperror.New(apperror.Corrupt, "来源定时参数无效")
+	}
+	s.AdvConfigRaw, s.ScheduleCfgRaw = c.Advanced, c.Schedule
+	return nil
+}
+
 // Source 采集源定义
 type Source struct {
-	Id        int    `json:"id" db:"id"`
-	SourceKey string `json:"source_key" db:"source_key"`
-	Name      string `json:"name" db:"name"`
-	ApiUrl    string `json:"api_url" db:"api_url"`
-	Enabled   int    `json:"enabled" db:"enabled"`
-	CreatedAt string `json:"created_at" db:"created_at"`
+	// Explicit intent distinguishes switching to the built-in strategy from an omitted field.
+	ReplaceStrategy bool   `json:"replace_strategy,omitempty" db:"-"`
+	Id              int    `json:"id" db:"id"`
+	SourceKey       string `json:"source_key" db:"source_key"`
+	Name            string `json:"name" db:"name"`
+	ApiUrl          string `json:"api_url" db:"api_url"`
+	Enabled         int    `json:"enabled" db:"enabled"`
+	CreatedAt       string `json:"created_at" db:"created_at"`
 
 	// Kind 是这一行属于哪个应用模式。迁移 v11 补列，默认 'video'，所以旧行读出来
 	// 就是视频源。读取请一律走 GetKind()，它把空值收敛成 video，不要求调用方

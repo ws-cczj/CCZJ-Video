@@ -13,9 +13,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -147,6 +149,68 @@ func RefererOrigin(raw string) string {
 	return u.Scheme + "://" + u.Host + "/"
 }
 
+// playlistProxyTiming describes the upstream work for one WebView response.
+type playlistProxyTiming struct {
+	mu                    sync.Mutex
+	started               time.Time
+	getConn, wroteRequest time.Time
+	connection, waitByte  time.Duration
+	attempts              int
+}
+
+func (t *playlistProxyTiming) trace(ctx context.Context) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) {
+			t.mu.Lock()
+			t.getConn = time.Now()
+			t.wroteRequest = time.Time{}
+			t.attempts++
+			t.mu.Unlock()
+		},
+		GotConn: func(httptrace.GotConnInfo) {
+			t.mu.Lock()
+			if !t.getConn.IsZero() {
+				t.connection += time.Since(t.getConn)
+				t.getConn = time.Time{}
+			}
+			t.mu.Unlock()
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err != nil {
+				return
+			}
+			t.mu.Lock()
+			t.wroteRequest = time.Now()
+			t.mu.Unlock()
+		},
+		GotFirstResponseByte: func() {
+			t.mu.Lock()
+			if !t.wroteRequest.IsZero() {
+				t.waitByte += time.Since(t.wroteRequest)
+				t.wroteRequest = time.Time{}
+			}
+			t.mu.Unlock()
+		},
+	})
+}
+
+func (t *playlistProxyTiming) write(h http.Header, fetch, body, rewrite time.Duration, status int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	connection, waitByte := t.connection, t.waitByte
+	// Include an unfinished phase up to the upstream return, including failures.
+	fetchEnded := t.started.Add(fetch)
+	if !t.getConn.IsZero() {
+		connection += max(0, fetchEnded.Sub(t.getConn))
+	}
+	if !t.wroteRequest.IsZero() {
+		waitByte += max(0, fetchEnded.Sub(t.wroteRequest))
+	}
+	h.Set("X-CCZJ-Playlist-Timing", fmt.Sprintf("%d,%d,%d,%d,%d,%d,%d",
+		fetch.Milliseconds(), body.Milliseconds(), rewrite.Milliseconds(),
+		connection.Milliseconds(), waitByte.Milliseconds(), t.attempts, status))
+}
+
 // ServeHTTP serves playlists and segments through the Wails asset middleware.
 func (s *HLSService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
@@ -186,8 +250,18 @@ func (s *HLSService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer cancelPlaylist()
 		ctx = playlistCtx
 	}
+	var timing *playlistProxyTiming
+	fetchStarted := time.Now()
+	localPlaylist := r.URL.Path == "/__cczj/hls"
+	if localPlaylist && knownPlaylist {
+		timing = &playlistProxyTiming{started: fetchStarted}
+		ctx = timing.trace(ctx)
+	}
 	resp, finalURL, err := s.fetch(ctx, upstream, segmentRange(r, upstream), referer)
 	if err != nil {
+		if timing != nil {
+			timing.write(w.Header(), time.Since(fetchStarted), 0, 0, 0)
+		}
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}
@@ -215,8 +289,14 @@ func (s *HLSService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			responseIsPlaylist(resp, finalURL, sniff)
 	}
 	if rewrites {
+		bodyStarted := time.Now()
+		fetchDuration := bodyStarted.Sub(fetchStarted)
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxPlaylistBytes+1))
+		bodyDuration := time.Since(bodyStarted)
 		if err != nil {
+			if timing != nil {
+				timing.write(w.Header(), fetchDuration, bodyDuration, 0, resp.StatusCode)
+			}
 			http.Error(w, "playlist read failed", http.StatusBadGateway)
 			return
 		}
@@ -232,6 +312,7 @@ func (s *HLSService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			observe(string(body))
 		}
 		if bytes.HasPrefix(bytes.TrimSpace(body), []byte("#EXTM3U")) {
+			rewriteStarted := time.Now()
 			route, _ := r.Context().Value(hlsProxyRouteKey{}).(string)
 			if resourceURL, ok := r.Context().Value(hlsResourceURLKey{}).(func(string, string, string) (string, error)); ok {
 				var rewriteErr error
@@ -248,6 +329,12 @@ func (s *HLSService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			} else {
 				body = []byte(s.rewritePlaylist(string(body), finalURL, referer, route))
+			}
+			if localPlaylist {
+				if timing == nil {
+					timing = &playlistProxyTiming{started: fetchStarted}
+				}
+				timing.write(w.Header(), fetchDuration, bodyDuration, time.Since(rewriteStarted), resp.StatusCode)
 			}
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
 			// Browser and cast clients must revalidate rewritten URLs. The local HLS
@@ -286,6 +373,9 @@ func (s *HLSService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.Reader
 			io.Closer
 		}{reader, resp.Body}
+	}
+	if timing != nil {
+		timing.write(w.Header(), time.Since(fetchStarted), 0, 0, resp.StatusCode)
 	}
 	copyStreamHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)

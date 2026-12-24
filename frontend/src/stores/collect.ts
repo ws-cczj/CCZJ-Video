@@ -536,9 +536,12 @@ export const useCollectStore = defineStore('collect', () => {
   }
 
   // === 调度器操作 ===
+  let scheduleRead = 0
   async function loadSchedule(): Promise<void> {
+    const read = ++scheduleRead
     try {
       const status: any = await GetCollectSchedule()
+      if (read !== scheduleRead) return
       schedulerStatus.value = status as SchedulerStatus
       const everySec = Number(status.background_every_seconds) || (Number(status.background_every_minutes) || 1) * 60
       scheduleConfig.value = {
@@ -568,7 +571,7 @@ export const useCollectStore = defineStore('collect', () => {
 
   async function triggerNow(sourceKey?: string, collectMode: CollectMode = 'full', hours: number = 0): Promise<void> {
     try {
-      await TriggerCollectNow({ source_key: sourceKey || '', mode: collectMode, hours })
+      if (!await TriggerCollectNow({ source_key: sourceKey || '', mode: collectMode, hours })) throw new Error(tr('sources.unknownError'))
       if (sourceKey) {
         log.value.push(tr('sources.triggered', { key: sourceKey, mode: modeLabel(collectMode) }))
       } else {
@@ -576,7 +579,7 @@ export const useCollectStore = defineStore('collect', () => {
       }
       await loadSchedule()
     } catch (e) {
-      log.value.push(tr('sources.triggerFailed', { error: (e as Error).message }))
+      useErrorStore().fromError(tr('sources.triggerFailed', { error: normalizeApiError(e).message }), e, 'Sources.trigger')
     }
   }
 
@@ -591,13 +594,15 @@ export const useCollectStore = defineStore('collect', () => {
   }
 
   // === 源级别调度配置 ===
-  async function saveSourceSchedule(sourceKey: string, enabled: boolean, mode: string, intervalMin: number): Promise<void> {
+  async function saveSourceSchedule(sourceKey: string, enabled: boolean, mode: string, intervalMin: number): Promise<boolean> {
     try {
       await SetSourceSchedule({ source_key: sourceKey, enabled, mode, interval_min: intervalMin })
       log.value.push(tr('sources.sourceScheduleUpdated', { key: sourceKey }))
       await loadSchedule()
+      return true
     } catch (e) {
-      log.value.push(tr('sources.saveConfigFailed', { error: (e as Error).message }))
+      useErrorStore().fromError(tr('sources.saveConfigFailed', { error: normalizeApiError(e).message }), e, 'Sources.schedule')
+      return false
     }
   }
 

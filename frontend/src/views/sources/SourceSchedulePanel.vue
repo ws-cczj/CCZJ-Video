@@ -24,22 +24,22 @@ const { scheduleStateFor, modeLabel } = useSourceDisplay()
   <div class="schedule-config-panel">
     <div v-if="visible && form" class="schedule-form-inline">
       <label class="sched-check">
-        <input type="checkbox" v-model="form.enabled" />
+        <input type="checkbox" v-model="form.enabled" :disabled="form.saving" />
         <span>{{ tr('sources.enableSchedule') }}</span>
       </label>
       <div v-if="form.enabled" class="sched-options">
         <div class="sched-row">
           <label>{{ tr('sources.scheduleMode') }}</label>
-          <SelectDropdown v-model="form.mode" :options="[{ value: 'full', label: tr('sources.fullCollect') }, { value: 'incremental', label: tr('sources.incrementalCollect') }]" size="sm" />
+          <SelectDropdown v-model="form.mode" :disabled="form.saving" :options="[{ value: 'full', label: tr('sources.fullCollect') }, { value: 'incremental', label: tr('sources.incrementalCollect') }]" size="sm" />
         </div>
         <div class="sched-row">
           <label>{{ tr('sources.intervalMinutes') }}</label>
-          <input type="number" v-model.number="form.interval_min" min="5" max="1440" class="sched-input" />
+          <input type="number" v-model.number="form.interval_min" :disabled="form.saving" min="5" max="1440" class="sched-input" />
         </div>
       </div>
       <div class="sched-actions">
-        <button class="mini-btn" @click="emit('toggle')">{{ tr('common.cancel') }}</button>
-        <button class="mini-btn accent" @click="emit('save')">{{ tr('sources.saveConfig') }}</button>
+        <button class="mini-btn" :disabled="form.saving" @click="emit('toggle')">{{ tr('common.cancel') }}</button>
+        <button class="mini-btn accent" :disabled="form.saving" @click="emit('save')">{{ tr('sources.saveConfig') }}</button>
       </div>
     </div>
     <div v-else class="schedule-summary">

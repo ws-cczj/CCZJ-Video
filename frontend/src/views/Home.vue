@@ -93,17 +93,22 @@ useModeViewState('video','home',{
 // debounce 防止快速连续触发（如点击chip同时watcher触发）
 let applyTimer: ReturnType<typeof setTimeout> | null = null
 
-function applyFilters(): void {
-  if (!sourceStore.currentSourceKey) return
+function cancelFilterChange(): void {
   if (applyTimer) clearTimeout(applyTimer)
+  applyTimer = null
+}
+
+function applyFilters(): void {
+  cancelFilterChange()
+  if (!sourceStore.currentSourceKey || !viewActive.value) return
   applyTimer = setTimeout(() => {
     applyTimer = null
-    doApplyFilters()
+    void doApplyFilters()
   }, 80)
 }
 
-function doApplyFilters(): void {
-  if (!sourceStore.currentSourceKey) return
+async function doApplyFilters(): Promise<void> {
+  if (!sourceStore.currentSourceKey || !viewActive.value) return
   const f: VideoFilter = {
     type_id: activeFilters.value.typeId === 'all' ? '' : activeFilters.value.typeId,
     year: activeFilters.value.year === 'all' ? '' : activeFilters.value.year,
@@ -111,18 +116,18 @@ function doApplyFilters(): void {
     keyword: '',
     sort: activeFilters.value.sort === 'default' ? '' : activeFilters.value.sort,
   }
-  list.load(sourceStore.currentSourceKey, f, 1, 50)
+  await list.load(sourceStore.currentSourceKey, f, 1, 50)
+}
+
+function clearFilters(): void {
+  activeFilters.value = { typeId: 'all', year: 'all', area: 'all', sort: 'default' }
+  expanded.value = false
+  cancelFilterChange()
 }
 
 function resetFilters(): void {
-  activeFilters.value = { typeId: 'all', year: 'all', area: 'all', sort: 'default' }
-  expanded.value = false
-  if (applyTimer) { clearTimeout(applyTimer); applyTimer = null }
-  if (sourceStore.currentSourceKey) {
-    list.load(sourceStore.currentSourceKey, {
-      type_id: '', year: '', area: '', keyword: '', sort: '',
-    }, 1, 50)
-  }
+  clearFilters()
+  void doApplyFilters()
 }
 
 function setSort(sort: string): void {
@@ -243,7 +248,7 @@ function clearRecommendations(): void {
 
 watch(viewActive, active => {
   if(active)scheduleDetailPreparation();else cancelDetailPreparation()
-  if (!active) { homePageWasDeactivated = true; cancelHomeRefresh(); cancelRecommendations() }
+  if (!active) { homePageWasDeactivated = true; cancelFilterChange(); cancelHomeRefresh(); cancelRecommendations() }
   else if (homePageWasDeactivated) scheduleHomeRefresh()
   else if (!recommendLoading.value && !homePageWasDeactivated) void loadRecommendations()
 })
@@ -542,25 +547,27 @@ async function refreshHomeFeed(): Promise<void> {
   if (!key || !viewActive.value) return
   // Recommendations are independent of the local first page. Start them under
   // the same fixed splash interval rather than after the list has completed.
+  cancelFilterChange()
   void loadRecommendations()
   await Promise.all([
     videoStore.loadTypes(key),
     videoStore.loadYearsAndAreas(key),
-    list.load(key, { type_id: activeFilters.value.typeId==='all'?'':activeFilters.value.typeId, year: activeFilters.value.year==='all'?'':activeFilters.value.year, area: activeFilters.value.area==='all'?'':activeFilters.value.area, keyword: '',sort:activeFilters.value.sort==='default'?'':activeFilters.value.sort }, 1, 50),
+    doApplyFilters(),
   ])
 }
 
 onMounted(async () => {
  await startupTask('first_screen',async()=>{
   suppressSourceWatch = true
-  await Promise.all([layoutStore.load(),sourceStore.loadSources()])
-  if(checkpointSource.value&&checkpointSource.value!==sourceStore.currentSourceKey)resetFilters()
+  try {
+    await Promise.all([layoutStore.load(),sourceStore.loadSources()])
+    await nextTick()
+  } finally {
+    suppressSourceWatch = false
+  }
+  if(checkpointSource.value&&checkpointSource.value!==sourceStore.currentSourceKey)clearFilters()
   checkpointSource.value=sourceStore.currentSourceKey
   await refreshHomeFeed()
-  // The currentSourceKey watcher below is for user-driven switches; loadSources()
-  // above sets that key, so hold the watcher off until those jobs have flushed.
-  await nextTick()
-  suppressSourceWatch = false
  })
  homePrepared=true;scheduleDetailPreparation()
 })
@@ -569,35 +576,33 @@ onBeforeUnmount(() => {
   cancelDetailPreparation()
   cancelHomeRefresh()
   clearRecommendations()
-  if (applyTimer) clearTimeout(applyTimer)
+  cancelFilterChange()
 })
 
 onDeactivated(() => {
   cancelDetailPreparation()
   cancelHomeRefresh()
   cancelRecommendations()
-  if (applyTimer) { clearTimeout(applyTimer); applyTimer = null }
+  cancelFilterChange()
   homePageWasDeactivated = true
   showContinueRemoval.value = false
   pendingContinueRemoval.value = null
 })
 
-watch(() => sourceStore.currentSourceKey, async (key: string) => {
+watch(() => sourceStore.currentSourceKey, (key: string) => {
   if (suppressSourceWatch) return
   clearRecommendations()
   list.reset()
-  if (!key || !viewActive.value) return
-  resetFilters()
-  checkpointSource.value=key
-  await videoStore.loadTypes(key)
-  await videoStore.loadYearsAndAreas(key)
-  await loadRecommendations()
+  clearFilters()
+  checkpointSource.value = key
+  if (key && viewActive.value) void refreshHomeFeed()
 })
 
-// ⭐ 筛选 watch：监听所有筛选条件变化，自动触发（带 debounce）
+// 同步登记防抖任务，重置和换源可在同一轮撤销它，只加载一次首页。
 watch(
   () => [activeFilters.value.typeId, activeFilters.value.year, activeFilters.value.area, activeFilters.value.sort] as const,
   () => { applyFilters() },
+  { flush: 'sync' },
 )
 const { editing: editingContinue, finish: finishContinueEditing, vHoldToEdit } = useHoldToEdit(isMobileRuntime())
 </script>

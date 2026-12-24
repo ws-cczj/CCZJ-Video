@@ -282,6 +282,9 @@ function notify(message:string):void { hint.value=message;clearTimeout(hintTimer
 const textUpdating=ref(false),textUpdateError=ref('')
 let textUpdateRequest:ReturnType<typeof refreshChapterText>|undefined,textUpdateGeneration=0,textAttempt:{chapter:number;at:number}|null=null
 function cancelTextUpdate():void {textUpdateGeneration++;void textUpdateRequest?.cancel();textUpdateRequest=undefined;textUpdating.value=false;textUpdateError.value=''}
+function sameText(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  return a === b || !!(a && b && a.length === b.length && a.every((value, i) => value === b[i]))
+}
 async function updateText(automatic=false):Promise<void>{
  const current=data.value
  if(!current?.chapter||!current.text||textUpdating.value||pageTurn.active.value||chapterMoving.value||resource.status.value!=='ready')return
@@ -300,10 +303,9 @@ async function updateText(automatic=false):Promise<void>{
    await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
    if(disposed||token!==textUpdateGeneration)return
   }
-  const changed=JSON.stringify(current.text.paragraphs)!==JSON.stringify(updated.paragraphs)||JSON.stringify(current.text.warnings)!==JSON.stringify(updated.warnings)
+  const changed = !sameText(current.text.paragraphs, updated.paragraphs) || !sameText(current.text.warnings, updated.warnings)
   const anchor=changed?visibleTextAnchor():null
-  const paragraphs=Array.from(track.value?.querySelectorAll('.novel-reading-paragraph')??[])
-  const index=anchor?paragraphs.indexOf(anchor.node.parentElement!):-1
+  const index=anchor?Array.from(track.value?.querySelectorAll('.novel-reading-paragraph')??[]).indexOf(anchor.node.parentElement!):-1
   const position=ratio.value
   resource.data.value={...data.value!,text:updated};stageChapter(resource.data.value);adjacentLayouts.delete(current.chapter.id)
   if(changed){

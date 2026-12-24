@@ -12,6 +12,27 @@ export class BuiltinSourceRow {
      * @param {Partial<BuiltinSourceRow>} [$$source = {}] - The source object to create the BuiltinSourceRow.
      */
     constructor($$source = {}) {
+        if (!("searchRetryAt" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["searchRetryAt"] = 0;
+        }
+        if (!("searchState" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["searchState"] = "";
+        }
+        if (!("checkRetryAt" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["checkRetryAt"] = 0;
+        }
         if (!("id" in $$source)) {
             /**
              * @member
@@ -176,18 +197,18 @@ export class BuiltinSourceRow {
      * @returns {BuiltinSourceRow}
      */
     static createFrom($$source = {}) {
-        const $$createField19_0 = $$createType0;
-        const $$createField20_0 = $$createType3;
-        const $$createField21_0 = $$createType5;
+        const $$createField22_0 = $$createType0;
+        const $$createField23_0 = $$createType3;
+        const $$createField24_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
-            $$parsedSource["capabilities"] = $$createField19_0($$parsedSource["capabilities"]);
+            $$parsedSource["capabilities"] = $$createField22_0($$parsedSource["capabilities"]);
         }
         if ("operations" in $$parsedSource) {
-            $$parsedSource["operations"] = $$createField20_0($$parsedSource["operations"]);
+            $$parsedSource["operations"] = $$createField23_0($$parsedSource["operations"]);
         }
         if ("reading" in $$parsedSource) {
-            $$parsedSource["reading"] = $$createField21_0($$parsedSource["reading"]);
+            $$parsedSource["reading"] = $$createField24_0($$parsedSource["reading"]);
         }
         return new BuiltinSourceRow(/** @type {Partial<BuiltinSourceRow>} */($$parsedSource));
     }

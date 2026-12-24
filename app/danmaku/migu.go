@@ -114,7 +114,7 @@ func (p *miguProvider) Index(ctx context.Context, episode Episode) (Index, error
 	playing := obj(detail["playing"])
 	duration := clockDurationMS(text(playing["duration"]))
 	if duration <= 0 || text(playing["pID"]) != episode.EpisodeID || text(detail["epsID"]) != episode.SeriesID {
-		return Index{}, schemaError(fmt.Errorf("Migu detail does not identify the requested episode"))
+		return Index{}, schemaError(fmt.Errorf("requested episode missing from Migu detail"))
 	}
 	return regularIndex(duration, miguSegmentMS), nil
 }

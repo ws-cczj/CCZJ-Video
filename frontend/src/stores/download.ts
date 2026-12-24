@@ -1,7 +1,7 @@
 import { CCZJ } from '../constants/cczj'
 import { defineStore } from 'pinia'
 import { tr } from '../locales'
-import { ref, computed } from 'vue'
+import { ref, computed, onScopeDispose } from 'vue'
 import {
   CancelDownload,
   GetDownloadDir,
@@ -56,7 +56,10 @@ export const useDownloadStore = defineStore('download', () => {
   const tasks = ref<DownloadTask[]>([])
   const dir = ref<string>('')
   let _off: (() => void) | null = null
-  let _inited = false
+  let initializing: Promise<void> | undefined
+  let initialized = false
+  let lifecycle = 0
+  let directoryRevision = 0
   const removedTasks = new Set<string>()
 
   function upsert(raw: DownloadStatusWire | null | undefined): void {
@@ -89,61 +92,58 @@ export const useDownloadStore = defineStore('download', () => {
     tasks.value.unshift(t)
   }
 
-  async function init(): Promise<void> {
-    if (_inited) return
-    _inited = true
-
-    // 1) 先从应用设置载入自定义目录（Go 后端的持久化设置）
-    try {
+  function init(): Promise<void> {
+    if (initializing) return initializing
+    const token = lifecycle
+    const revision = directoryRevision
+    const observed = new Set<string>()
+    let snapshotPending = true
+    const current = () => token === lifecycle
+    initializing = Promise.resolve().then(async () => {
+      if (!current()) return
+      _off = onBackendEvent<DownloadStatusWire>('download:progress', row => {
+        if (!current()) return
+        if (snapshotPending && row.task_id) observed.add(row.task_id)
+        upsert(row)
+      })
       const saved = await GetSetting(CCZJ.Settings.downloadDirectory)
-      if (saved && typeof saved === 'string') {
+      if (!current()) return
+      if (saved && revision === directoryRevision) {
         try {
-          const ret = await SetDownloadDir(saved)
-          if (typeof ret === 'string' && ret) dir.value = ret
+          const restored = await SetDownloadDir(saved)
+          if (current() && revision === directoryRevision) dir.value = restored
         } catch (e) {
-          useErrorStore().fromError(tr('downloads.setDirFailed'), e, 'Downloads.restoreDir')
+          if (current()) useErrorStore().fromError(tr('downloads.setDirFailed'), e, 'Downloads.restoreDir')
         }
       }
-    } catch { /* 忽略 */ }
-
-    // 2) 从后端获取默认目录（兜底）
-    if (!dir.value) {
-      try {
-        const d = await GetDownloadDir()
-        if (typeof d === 'string' && d) dir.value = d
-      } catch {
-        // 忽略
+      if (!current()) return
+      if (!dir.value) {
+        const directory = await GetDownloadDir()
+        if (current() && revision === directoryRevision) dir.value = directory
       }
-    }
-
-    // 4) 历史任务列表
-    try {
+      if (!current()) return
       const all = await ListDownloads()
-      if (Array.isArray(all)) {
-        for (const item of all) upsert(item)
-      }
-    } catch (e: unknown) {
-      useErrorStore().fromError(tr('errors.loadDownloadsFailed'), e)
-    }
-
-    try {
-      _off = onBackendEvent<DownloadStatusWire>('download:progress', upsert)
-    } catch {
-      // 忽略运行时尚未就绪的事件桥接
-    }
+      if (!current()) return
+      const present = new Set((all ?? []).map(item => item?.task_id))
+      tasks.value = tasks.value.filter(row => !row.save_path || observed.has(row.task_id) || present.has(row.task_id))
+      for (const item of all ?? []) if (item && !observed.has(item.task_id)) upsert(item)
+      initialized = true
+    }).catch(error => {
+      if (!current()) return
+      cleanup()
+      useErrorStore().fromError(tr('errors.loadDownloadsFailed'), error)
+    }).finally(() => { snapshotPending = false; observed.clear() })
+    return initializing
   }
 
   function cleanup(): void {
-    if (typeof _off === 'function') {
-      try {
-        _off()
-      } catch {
-        // 忽略
-      }
-    }
+    lifecycle++
+    initializing = undefined
+    initialized = false
+    _off?.()
     _off = null
-    _inited = false
   }
+  onScopeDispose(cleanup)
 
   const hasActive = computed(() =>
     tasks.value.some((t) => t.status === 'queued' || t.status === 'downloading' || t.status === 'paused'),
@@ -157,7 +157,9 @@ export const useDownloadStore = defineStore('download', () => {
   async function setDir(newDir: string): Promise<void> {
     newDir = (newDir || '').trim()
     // Publish only the directory acknowledged by the durable backend write.
-    dir.value = await SetDownloadDir(newDir)
+    const revision = ++directoryRevision
+    const saved = await SetDownloadDir(newDir)
+    if (revision === directoryRevision) dir.value = saved
   }
 
   async function startDownload(opts: {
@@ -170,6 +172,8 @@ export const useDownloadStore = defineStore('download', () => {
     ep_num?: number
     force?: boolean
   }): Promise<string> {
+    if (!initialized) await init()
+    if (!initialized) throw new Error(tr('errors.loadDownloadsFailed'))
     const id = 'dl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8)
     const initTask: DownloadTask = {
       task_id: id,
@@ -197,7 +201,10 @@ export const useDownloadStore = defineStore('download', () => {
         save_dir: dir.value || '',
         force: opts.force || false,
       })
-      if (res) upsert(res)
+      if (res) {
+        if (opts.force) tasks.value = tasks.value.filter(row => row.task_id === id || !res.save_path || row.save_path !== res.save_path)
+        upsert(res)
+      }
     } catch (e: any) {
       const msg: string = normalizeApiError(e).message
       const isDuplicate = downloadErrorCode(e) === 'DOWNLOAD_DUPLICATE'
@@ -324,27 +331,6 @@ export const useDownloadStore = defineStore('download', () => {
     return started
   }
 
-  /**
-   * 检查指定 URL / vod_id + ep_num 是否已经在下载或已完成
-   * 返回 'downloading' | 'done' | 'error' | null
-   */
-  function findStatusForVideo(
-    query: { url?: string; vod_id?: string; ep_num?: number },
-  ): DownloadTask | null {
-    for (const t of tasks.value) {
-      if (query.url && t.url === query.url) return t
-      if (
-        query.vod_id !== undefined &&
-        query.ep_num !== undefined &&
-        t.vod_id === query.vod_id &&
-        t.ep_num === query.ep_num
-      ) {
-        return t
-      }
-    }
-    return null
-  }
-
   return {
     tasks,
     dir,
@@ -361,7 +347,6 @@ export const useDownloadStore = defineStore('download', () => {
     resume,
     remove,
     openFile,
-    findStatusForVideo,
   }
 })
 

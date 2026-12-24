@@ -1,4 +1,4 @@
-import { readingContentCache } from '../../reading/contentCache'
+import { readingContentCache, readingStringBytes } from '../../reading/contentCache'
 import { readingRequest } from '../../api/requestChain'
 import { fetchChapterText, fetchNovelContext } from '../../api/library'
 import type { ChapterTextDTO, NovelReadingContextDTO, NovelReadingLocationDTO } from '../../api/library'
@@ -15,9 +15,11 @@ export function novelReaderSession(
 ) {
   const cache=readingContentCache<ChapterTextDTO>(limits)
   const clear=cache.clear
-  function remember(key:string,text:ChapterTextDTO,started=cache.generation()):void {
-    const size=256+2*(key.length+text.paragraphs.reduce((sum,p)=>sum+p.length,0)+(text.warnings??[]).join('').length)
-    if(text.paragraphs.length)cache.put(key,text,size,started)
+  function remember(key:string,text:ChapterTextDTO,started?:number):void {
+    if (!key || !text.paragraphs?.length) return
+    if (started === undefined) cache.remove(key)
+    const size = 256 + 2 * key.length + readingStringBytes(text.paragraphs) + readingStringBytes(text.warnings)
+    cache.put(key,text,size,started ?? cache.generation())
   }
   function read(location:NovelReadingLocationDTO) {
     const started=cache.generation()

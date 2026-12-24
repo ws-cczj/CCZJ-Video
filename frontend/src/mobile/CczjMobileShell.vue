@@ -65,7 +65,7 @@ function back(): void {
 
 <template>
   <div class="cczj-mobile-shell" :style="themeStyle">
-    <MobileRouteStage :mobile="true" :cache="cached">
+    <MobileRouteStage :mobile="true" :wallpaper="!!theme.backgroundURL" :cache="cached">
     <template #default="{Component,route:shownRoute}">
       <header v-if="shownRoute.name!=='player' && secondary(shownRoute)" class="cczj-mobile-header">
         <button class="cczj-mobile-icon-button" :aria-label="tr('common.back')" @click="back"><Icon name="chevron-left" :size="22" /></button>

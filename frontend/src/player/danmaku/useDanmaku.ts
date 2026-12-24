@@ -1,6 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { GetSetting, normalizeApiError } from '../../api/app'
 import { danmakuAPI, type DanmakuBindingValue, type DanmakuCandidate, type DanmakuEpisode, type DanmakuWindowValue, type DanmakuMatchAttempt } from '../../api/danmaku'
+import { useViewActivity } from '../../composables/useViewActivity'
 import { storeToRefs } from 'pinia'
 import { useDanmakuPreferencesStore } from './preferenceStore'
 import { DANMAKU_SOURCE_SETTINGS_KEY, decodeSourceSettings, sourceEnabled } from './sources'
@@ -22,6 +23,7 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   const discoveryResult = ref<'idle' | 'searchEmpty' | 'episodesEmpty'>('idle')
   const windowError = ref('')
   const cooldownUntil = ref(0)
+  const retryScheduled = ref(false)
   const matching = ref(false), matchState = ref<'idle' | 'noMatch' | 'error'>('idle')
   const attempts=shallowRef<DanmakuMatchAttempt[]>([])
   const traceId=ref('')
@@ -29,7 +31,29 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
     deps.key(), sources.value.defaultProvider, normalizeWorkTitle(deps.title?.() || ''),
     deps.episode?.() || '', deps.year?.() || '', deps.kind?.() || '',
   ]))
+  const active = useViewActivity(undefined, 'committed')
   let autoAttempted = ''
+  let retriedIdentity = ''
+  let retryIdentity = ''
+  let retryProviders: string[] = []
+  function retryFirstMatch() {
+    if (!retryIdentity || disposed || !active.value || busy.value || !preferences.value.enabled ||
+        retryIdentity !== matchIdentity.value || retryAt > Date.now() || binding.value) return
+    retriedIdentity = retryIdentity
+    retryIdentity = ''
+    retryScheduled.value = false
+    autoAttempted = ''
+    const eligible = retryProviders
+    retryProviders = []
+    void autoMatch(false, eligible)
+  }
+  function scheduleFirstRetry(identity: string, at: number, providers: string[] = []) {
+    if (retriedIdentity === identity || binding.value || !active.value || !preferences.value.enabled) return
+    retryProviders = providers
+    retryIdentity = identity
+    retryScheduled.value = true
+    setRetry(Math.max(Date.now() + 1200, at))
+  }
   let generation = 0, windowGeneration = 0, discoveryGeneration = 0, disposed = false, retryAt = 0
   let windowRequest: Pending | null = null, lastRequested = -Infinity
   const pending = new Set<Pending>()
@@ -52,9 +76,21 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   function cancel(request: Pending | null) { try { void Promise.resolve(request?.cancel?.()).catch(() => { }) } catch { } }
   async function own<T>(request: Promise<T> & Pending): Promise<T> { pending.add(request); try { return await request } finally { pending.delete(request) } }
   function message(value: unknown) { const normalized = normalizeApiError(value); if (normalized.code !== 'CANCELLED') error.value = normalized.message }
-  function resetWindow() { windowGeneration++; cancel(windowRequest); windowRequest = null; window.value = null; loading.value = false; retryAt = 0; cooldownUntil.value = 0; lastRequested = -Infinity }
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  function setRetry(until = 0) {
+    clearTimeout(retryTimer)
+    retryAt = until
+    cooldownUntil.value = until
+    if (until) retryTimer = setTimeout(() => {
+      retryAt = 0
+      cooldownUntil.value = 0
+      retryFirstMatch()
+    }, Math.max(0, until - Date.now()))
+    else { retryIdentity = ''; retryScheduled.value = false; retryProviders = [] }
+  }
+  function resetWindow() { windowGeneration++; cancel(windowRequest); windowRequest = null; window.value = null; loading.value = false; setRetry(); lastRequested = -Infinity }
   async function fetchWindow(force = false) {
-    if (disposed || matching.value || !preferencesReady.value || !sourcesReady.value || !preferences.value.enabled || !boundSourceEnabled.value || !binding.value || !bindingReady.value || discoveryBusy.value || bindingBusy.value || (Date.now() < retryAt && Math.abs(deps.current()*1000-lastRequested)<15000)) return
+    if (disposed || !active.value || matching.value || !preferencesReady.value || !sourcesReady.value || !preferences.value.enabled || !boundSourceEnabled.value || !binding.value || !bindingReady.value || discoveryBusy.value || bindingBusy.value || Date.now() < retryAt) return
     const sourceTime = deps.current() * 1000 - binding.value.offsetMs
     if (sourceTime < -75000) return
     const current = window.value
@@ -71,8 +107,8 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
         void autoMatch(true)
         return
       }
-      window.value = value; windowError.value = ''; error.value = ''; cooldownUntil.value = 0; retryAt = 0
-    } catch (value) { if (!disposed && token === windowGeneration) { const e = normalizeApiError(value); if (e.code !== 'CANCELLED') { windowError.value = e.message; message(value); retryAt = Date.now() + networkRetryDelay(networkPolicy.value.frequency,e.retryAfterSeconds); cooldownUntil.value = retryAt; if(deps.title)void autoMatch(true) } } }
+      window.value = value; windowError.value = ''; error.value = ''; setRetry()
+    } catch (value) { if (!disposed && token === windowGeneration) { const e = normalizeApiError(value); if (e.code !== 'CANCELLED') { windowError.value = e.message; message(value); setRetry(Date.now() + networkRetryDelay(networkPolicy.value.frequency,e.retryAfterSeconds)); if(deps.title && !e.retryAfterSeconds && e.code !== 'RATE_LIMITED')void autoMatch(true) } } }
     finally { if (token === windowGeneration) { windowRequest = null; loading.value = false } }
   }
   async function loadSources() { try { const [value, policy] = await Promise.all([GetSetting(DANMAKU_SOURCE_SETTINGS_KEY),GetSetting(NETWORK_POLICY_KEY)]); if (!disposed) { sources.value = decodeSourceSettings(value); networkPolicy.value = decodeNetworkPolicy(policy); if (!binding.value || !sourceEnabled(sources.value, provider.value)) provider.value = sources.value.defaultProvider; sourcesReady.value = true } } catch (value) { if (!disposed) message(value) } }
@@ -81,7 +117,7 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   watch(() => preferenceStore.error, (failure, previous) => { if (disposed) return; if (failure) message(failure); else if (previous && error.value === normalizeApiError(previous).message) error.value = '' }, { immediate: true })
   async function loadBinding(key: string) {
     const token = ++generation; cancelDiscovery(); for (const request of pending) cancel(request)
-    autoAttempted = ''; matchState.value = 'idle'
+    autoAttempted = ''; retriedIdentity = ''; matchState.value = 'idle'
     attempts.value=[]
     traceId.value=''
     resetWindow(); binding.value = null; candidates.value = []; episodes.value = []; error.value = ''; windowError.value = ''; cooldownUntil.value = 0; bindingReady.value = false; discoveryBusy.value = false; bindingBusy.value = false
@@ -100,7 +136,7 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   watch(preferencesReady, ready => { if (ready) void fetchWindow() })
   watch(sourcesReady, ready => { if (ready) void fetchWindow() })
   watch(discoveryBusy, async active => { if (!active) { await nextTick(); void fetchWindow() } })
-  watch(() => preferences.value.enabled, enabled => { resetWindow(); if (enabled) { autoAttempted = ''; if (!deps.title) void fetchWindow() } else cancelDiscovery() })
+  watch(() => preferences.value.enabled, enabled => { resetWindow(); if (enabled) { autoAttempted = ''; retriedIdentity = ''; if (!deps.title) void fetchWindow() } else cancelDiscovery() })
   function cancelDiscovery() { discoveryGeneration++; for (const request of discoveries) cancel(request); discoveries.clear(); discoveryBusy.value = false; matching.value = false }
   function resetDiscovery() { cancelDiscovery(); candidates.value = []; episodes.value = []; discoveryResult.value = 'idle' }
   watch(provider, () => { if (!deps.title) resetDiscovery() })
@@ -129,31 +165,47 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
     catch (value) { if (!disposed && token === generation) message(value); return false }
     finally { discoveries.delete(request); if (token === generation) { bindingBusy.value = false; void fetchWindow() } }
   }
-  async function autoMatch(force=false) {
-    if (disposed || busy.value || !preferencesReady.value || !sourcesReady.value || !bindingReady.value || !preferences.value.enabled) return
+  async function autoMatch(force=false, providers: string[] = []) {
+    if (disposed || !active.value || (!force && Date.now() < retryAt) || busy.value || !preferencesReady.value || !sourcesReady.value || !bindingReady.value || !preferences.value.enabled) return
     const title = deps.title?.().trim() || '', label = deps.episode?.() || '', selected = sources.value.defaultProvider
     if (!deps.key() || !title || !label || (deps.duration && (!Number.isFinite(deps.duration())||deps.duration() <= 0)) || !sourceEnabled(sources.value, selected)) return
     const identity = matchIdentity.value
     if (!force&&autoAttempted === identity) return
-    autoAttempted = identity; cancelDiscovery()
+    retryIdentity = ''; retryScheduled.value = false; autoAttempted = identity; cancelDiscovery()
     const token = discoveryGeneration, key = deps.key(); matching.value = true; error.value = ''; matchState.value = 'idle'
     const current = () => !disposed && key === deps.key() && token === discoveryGeneration && identity === matchIdentity.value
     try {
       windowGeneration++;cancel(windowRequest);windowRequest=null;loading.value=false
-      const request=danmakuAPI.match({localKey:key,title,year:deps.year?.()||'',kind:deps.kind?.()||'',episodeLabel:label,durationMs:Math.round((deps.duration?.()||0)*1000),positionMs:Math.round(deps.current()*1000)})
+      const request=danmakuAPI.match({retryProviders: providers,localKey:key,title,year:deps.year?.()||'',kind:deps.kind?.()||'',episodeLabel:label,durationMs:Math.round((deps.duration?.()||0)*1000),positionMs:Math.round(deps.current()*1000)})
       discoveries.add(request)
       let result
       try{result=await own(request)}finally{discoveries.delete(request)}
       if(!current())return
       if(result.binding&&result.binding.localKey!==key)throw new Error('Mismatched video identity')
-      binding.value=result.binding;window.value=result.window;attempts.value=result.attempts;windowError.value='';error.value='';retryAt=0;cooldownUntil.value=0
+      binding.value=result.binding
+      window.value=result.window
+      if (providers.length) {
+        const latest = new Map(result.attempts.map(row => [row.provider, row]))
+        attempts.value = attempts.value.map(row => latest.get(row.provider) ?? row)
+      } else attempts.value=result.attempts
+      windowError.value='';error.value='';setRetry()
       traceId.value=result.traceId||''
-      if(!result.binding)matchState.value='noMatch'
+      if (!result.binding) {
+        matchState.value='noMatch'
+        const waits = result.attempts.filter(row => row.status !== 'not_used' && row.status !== 'cancelled').map(row => (row.retryAt || 0) * 1000)
+        const timeouts = result.attempts.filter(row => row.code === 'TIMEOUT' && row.status !== 'cancelled')
+        if (timeouts.length && retriedIdentity !== identity) {
+          const at = Math.max(Date.now() + 1200, Math.min(...timeouts.map(row => (row.retryAt || 0) * 1000)))
+          scheduleFirstRetry(identity, at, timeouts.filter(row => row.retryAt * 1000 <= at).map(row => row.provider))
+        } else if (waits.length && waits.every(at => at > Date.now())) setRetry(Math.min(...waits))
+      }
     } catch (value) {
       if (current() && normalizeApiError(value).code !== 'CANCELLED') {
         const failure = normalizeApiError(value)
         message(value); matchState.value = 'error'
-        retryAt = Date.now() + networkRetryDelay(networkPolicy.value.frequency, failure.retryAfterSeconds); cooldownUntil.value = retryAt
+        const at = Date.now() + networkRetryDelay(networkPolicy.value.frequency, failure.retryAfterSeconds)
+        if (failure.code === 'TIMEOUT' && retriedIdentity !== identity && !binding.value) scheduleFirstRetry(identity, at)
+        else setRetry(at)
       }
     } finally {
       if (current()) {
@@ -162,12 +214,21 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
       }
     }
   }
+  watch(active, visible => {
+    if (!visible) {
+      if (matching.value) { cancelDiscovery(); autoAttempted = '' }
+      return
+    }
+    retryFirstMatch()
+    if (deps.title && !binding.value) void autoMatch()
+    else void fetchWindow()
+  })
   watch([matchIdentity, preferencesReady, sourcesReady, bindingReady, () => preferences.value.enabled, () => deps.duration?.()], () => {
     if (deps.title && autoAttempted && autoAttempted !== matchIdentity.value) {
       cancelDiscovery(); resetWindow(); binding.value = null; attempts.value = []; matchState.value = 'idle'
     }
     void autoMatch()
-  })
+  }, { immediate: true })
   async function unbind() {
     if (busy.value) return
     const key = deps.key(), token = generation; bindingBusy.value = true
@@ -176,5 +237,5 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   }
   function retry() { if (!preferencesReady.value || preferenceStore.unsaved) void preferenceStore.retry(); if(Date.now()<retryAt)return; error.value = ''; windowError.value = ''; if (!sourcesReady.value) void loadSources(); if (!bindingReady.value) void loadBinding(deps.key()); if (!binding.value) { autoAttempted = ''; void autoMatch() } else void fetchWindow(true) }
   onBeforeUnmount(() => { disposed = true; generation++; cancelDiscovery(); resetWindow(); for (const request of pending) cancel(request); pending.clear(); window.value = null })
-  return { preferences, preferencesReady, sources, sourcesReady, boundSourceEnabled, binding, window, candidates, episodes, provider, error, busy, loading, status, cooldownUntil, attempts, traceId, discoveryResult, bind, unbind, cancelDiscovery, search: (query: string) => discover('search', query), resolve: (ref: string) => discover('episodes', ref), retry }
+  return { preferences, preferencesReady, sources, sourcesReady, boundSourceEnabled, binding, window, candidates, episodes, provider, error, busy, loading, status, cooldownUntil, retryScheduled, attempts, traceId, discoveryResult, bind, unbind, cancelDiscovery, search: (query: string) => discover('search', query), resolve: (ref: string) => discover('episodes', ref), retry }
 }

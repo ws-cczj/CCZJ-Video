@@ -156,10 +156,17 @@ func (s *configuredStrategy) BuildListUrl(page int, opts FetchOptions) string {
 	return buildOperationURL(s.cfg.ApiUrl, s.cfg.List, p)
 }
 func (s *configuredStrategy) BuildSearchUrl(keyword string, page int) string {
+	return s.buildSearchPageURL(keyword, page, 0)
+}
+
+func (s *configuredStrategy) buildSearchPageURL(keyword string, page, limit int) string {
 	if strings.TrimSpace(keyword) == "" {
 		return ""
 	}
 	p := map[string]string{s.cfg.Search.PageParam: strconv.Itoa(page), s.cfg.Search.KeywordParam: strings.TrimSpace(keyword)}
+	if limit > 0 && s.cfg.Search.LimitParam != "" {
+		p[s.cfg.Search.LimitParam] = strconv.Itoa(limit)
+	}
 	return buildOperationURL(s.cfg.ApiUrl, s.cfg.Search, p)
 }
 

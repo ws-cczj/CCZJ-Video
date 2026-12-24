@@ -43,7 +43,7 @@
 .cczj-mobile-shell .cczj-mobile-page .search-page .tag-wrap { background: var(--bg-card); @apply cczj-rounded-md cczj-border; padding: 2px; }
 .cczj-mobile-shell .cczj-mobile-page .search-page .tag-btn { background: transparent; border: 0; @apply cczj-text-sm; }
 .cczj-mobile-shell .cczj-mobile-page .search-page .recommend-section { @apply cczj-p-7 cczj-border; background: var(--bg-card); }
-.cczj-mobile-shell .cczj-mobile-page :is(.empty-state,.search-results,.source-search-results) { background: var(--bg-card); @apply cczj-border; border-radius: var(--cczj-mobile-radius); @apply cczj-p-8; }
+.cczj-mobile-shell .cczj-mobile-page .empty-state { background: var(--bg-card); @apply cczj-border; border-radius: var(--cczj-mobile-radius); @apply cczj-p-8; }
 .cczj-mobile-shell .cczj-mobile-page .empty-state { min-height: 220px; margin: 12px 0; @apply cczj-gap-6; padding: 24px 16px; }
 .cczj-mobile-shell .cczj-mobile-page .empty-icon { font-size: 32px; @apply cczj-text-muted cczj-opacity-100; }
 .cczj-mobile-shell .cczj-mobile-page .empty-title { @apply cczj-text-lg cczj-leading-normal; }

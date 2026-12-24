@@ -184,7 +184,7 @@ router.beforeEach((to: RouteLocationNormalized, from: RouteLocationNormalized) =
 // 进入新路由后：
 //   · 如果是从其它页“返回”到一个之前访问过的路径（该路径有记录），恢复滚动位置
 //   · 如果是“首次进入”该路径（没有 saved scrollTop），滚到顶部（与浏览器默认行为一致）
-//   · 用 nextTick + setTimeout 确保异步组件挂载 + 列表数据渲染完成后再恢复
+//   · 在路由提交后的首帧恢复已有布局，异步数据由 restoreModeScroll 的 ResizeObserver 补齐。
 router.afterEach((to, from, failure) => {
   if(failure)return
   const revision=++scrollRevision
@@ -192,15 +192,12 @@ router.afterEach((to, from, failure) => {
   const toPath = ['/settings','/novel/settings','/comic/settings'].includes(to.path) ? routeScreenKey(to) : to.path
   const hasSaved = (scrollPositions[toPath] ?? modeSessions.scroll(routeMode(toPath),toPath)) > 0
   nextTick(() => {
-    window.setTimeout(() => {
-      if(revision!==scrollRevision||router.currentRoute.value.fullPath!==to.fullPath)return
-      if (hasSaved) {
-        restoreScrollFor(toPath)
-      } else {
-        const el = getScrollContainer()
-        if (el) el.scrollTop = 0
-      }
-    }, 0)
+    if (revision !== scrollRevision || router.currentRoute.value.fullPath !== to.fullPath) return
+    if (hasSaved) restoreScrollFor(toPath)
+    else {
+      const el = getScrollContainer()
+      if (el) el.scrollTop = 0
+    }
   })
 })
 

@@ -110,6 +110,7 @@ func (s *Service) refreshReadingContext(ctx context.Context, kind model.SourceKi
 		return nil, apperror.Wrap(apperror.Storage, err, "读取章节位置失败")
 	}
 	if window.Current != nil && window.Current.LifecycleState == "active" && window.Remaining < 3 && s.claimReadingRefresh(location.ItemID) {
+		defer s.releaseCancelledRefresh(ctx, location.ItemID)()
 		row, err := db.GetLibraryItem(location.ItemID)
 		if err != nil {
 			return nil, apperror.Wrap(apperror.Storage, err, "读取作品失败")

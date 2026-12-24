@@ -121,7 +121,7 @@ func GetDoubanHealth() (DoubanHealth, error) {
 		{`SELECT COUNT(*) FROM global_video WHERE TRIM(COALESCE(douban_id, '')) <> ''`, nil, &h.WithDoubanID},
 		{`SELECT COUNT(*) FROM global_video WHERE TRIM(COALESCE(douban_id, '')) <> '' AND TRIM(COALESCE(douban_score, '')) = ''`, nil, &h.MissingScore},
 		{`SELECT COUNT(*) FROM global_video WHERE TRIM(COALESCE(douban_id, '')) = ''`, nil, &h.MissingSubjectID},
-		{`SELECT COUNT(*) FROM global_video WHERE douban_cooldown_until IS NOT NULL AND douban_cooldown_until > ?`, []any{now}, &h.OnCooldown},
+		{`SELECT COUNT(*) FROM global_video WHERE douban_cooldown_until > ? OR douban_rating_until > ?`, []any{now, now}, &h.OnCooldown},
 		{`SELECT COUNT(*) FROM (SELECT douban_id FROM global_video WHERE TRIM(COALESCE(douban_id, '')) <> '' GROUP BY douban_id HAVING COUNT(*) > 1)`, nil, &h.DuplicateGroups},
 		{`SELECT COUNT(*) FROM global_video WHERE TRIM(COALESCE(douban_id, '')) <> '' AND douban_id IN (SELECT douban_id FROM global_video WHERE TRIM(COALESCE(douban_id, '')) <> '' GROUP BY douban_id HAVING COUNT(*) > 1)`, nil, &h.DuplicateRows},
 		{`SELECT COUNT(*) FROM global_video g WHERE TRIM(COALESCE(g.douban_id, '')) <> '' AND TRIM(COALESCE(g.douban_score, '')) = '' AND EXISTS (SELECT 1 FROM global_video s WHERE s.douban_id = g.douban_id AND TRIM(COALESCE(s.douban_score, '')) <> '')`, nil, &h.InheritCandidates},

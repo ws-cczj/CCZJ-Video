@@ -2,7 +2,6 @@ package service
 
 import (
 	"cczjVideo/app/apperror"
-	"cczjVideo/app/applog"
 	backupservice "cczjVideo/app/backup"
 	fileservice "cczjVideo/app/files"
 	"context"
@@ -87,28 +86,4 @@ func (a *App) OpenFolder(path string) (string, error) {
 		return "", apperror.Wrap(apperror.Unavailable, err, "打开目录失败")
 	}
 	return "已打开: " + path, nil
-}
-
-// safeFilename 把任意字符串变成安全的文件名
-func safeFilename(s string) string {
-	out := make([]rune, 0, len(s))
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z',
-			r >= 'A' && r <= 'Z',
-			r >= '0' && r <= '9',
-			r == '-', r == '_':
-			out = append(out, r)
-		default:
-			out = append(out, '_')
-		}
-	}
-	if len(out) == 0 {
-		return "unknown"
-	}
-	return string(out)
-}
-
-func logInfo(msg string) {
-	applog.Info("%s", msg)
 }

@@ -40,7 +40,8 @@ import { Tag } from './ui'
 import RemoteImage from './RemoteImage.vue'
 import { presentationProfile } from '../platform/presentation'
 import { useViewActivity } from '../composables/useViewActivity'
-import { whenImageNearViewport } from '../utils/imageVisibility'
+import { isAndroidRuntime } from '../api/runtime'
+import { observeViewportVisibility } from '../utils/imageVisibility'
 
 defineProps<{
   video: { vod_pic?: string; vod_name?: string; vod_remarks?: string; type_name?: string }
@@ -72,6 +73,7 @@ const cardEl = ref<HTMLDivElement>()
 const visible = ref(false)
 const profile = presentationProfile()
 const mobile = profile.ui === 'mobile'
+const android = isAndroidRuntime()
 const active = useViewActivity()
 let stopPreparing: (() => void) | undefined
 // Preserve the poster's aspect-ratio and text layout while keeping offscreen
@@ -81,14 +83,16 @@ const mediaVisible = computed(() => !mobile || visible.value)
 function prepareMedia(): void {
   stopPreparing?.(); stopPreparing = undefined
   if(!active.value){if(cardEl.value)unobserveVisibility(cardEl.value);return}
-  if(visible.value)return
   if(mobile){
     if(!active.value||!cardEl.value)return
     // The preview's scroll host stays in its own geometry while the whole
     // scene is translated offscreen. Prepare both badges and images there.
-    stopPreparing=whenImageNearViewport(cardEl.value,()=>{visible.value=true},cardEl.value.closest('.cczj-mobile-route-scene .main-content'))
+    stopPreparing = observeViewportVisibility(cardEl.value, near => {
+      if (active.value && (near || android)) visible.value = near
+    }, cardEl.value.closest('.cczj-mobile-route-scene .main-content'), '320px')
     return
   }
+  if (visible.value) return
   if (!('IntersectionObserver' in window)) {
     visible.value = true
     return
@@ -114,7 +118,7 @@ onBeforeUnmount(() => {
     @keydown="onCardKeydown"
   >
     <div class="poster-wrap cczj-relative cczj-bg-secondary cczj-overflow-hidden">
-      <RemoteImage v-if="video.vod_pic && mediaVisible" :src="video.vod_pic" :alt="video.vod_name" :loading="mobile ? 'eager' : 'lazy'" :poster-thumbnail="posterThumbnail && profile.host === 'native-desktop'" class="cczj-w-full cczj-h-full cczj-block" />
+      <RemoteImage v-if="video.vod_pic && mediaVisible" :src="video.vod_pic" :alt="video.vod_name" :loading="mobile ? 'eager' : 'lazy'" :poster-thumbnail="android || (posterThumbnail && profile.host === 'native-desktop')" class="cczj-w-full cczj-h-full cczj-block" />
       <div v-else-if="!video.vod_pic" class="poster-placeholder cczj-w-full cczj-h-full cczj-flex cczj-items-center cczj-justify-center cczj-text-muted cczj-opacity-40">
         <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
           <rect x="3" y="4" width="18" height="16" rx="2" />

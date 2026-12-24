@@ -3,7 +3,7 @@ import { FindSourcesByGlobalId, GetGlobalIdForVideo } from '../../api/app'
 import { ProbePlayLines, type PlayLineQuality } from '../../api/playback'
 import { normalizeApiError } from '../../api/errors'
 import { findBestMatch, probeNameOf, searchSourceWithFallback } from './sourceMatching'
-import { cacheResult, discovery, discoveryKey, FAILURE_MS, FRESH_MS, invalidation, quality, read, retain, shouldProbe, sourceIdentity,
+import { cacheResult, discovery, discoveryKey, FAILURE_MS, FRESH_MS, invalidation, quality, read, retain, shouldProbe, qualityKey,
   type Cached, type LineOutcome, type MediaIdentity, type ProbeOutcome } from './sourceProbeCache'
 
 export type SourceProbe = 'probing' | 'local' | 'remote' | 'missing' | 'failed'
@@ -76,7 +76,7 @@ export function useSourceCatalog(deps: {
       const result = sourceKey === item.sourceKey
         ? { probe: 'local' as const, vod_id: item.vodId }
         : read(discovery, discoveryKey(item, sourceKey))?.value ?? { probe: 'probing' as const }
-      const measurement = result.vod_id ? read(quality, sourceIdentity(sourceKey, result.vod_id))?.value : undefined
+      const measurement = result.vod_id ? read(quality, qualityKey(sourceKey, result.vod_id, deps.episode?.() || 0))?.value : undefined
       return { source_key: sourceKey, name: s.name || sourceKey, ...result, ...measurement }
     })
   }
@@ -133,7 +133,7 @@ export function useSourceCatalog(deps: {
   async function updateQuality(option: SourceOption, episode: number, manual: boolean, current: () => boolean): Promise<void> {
     const vodId = option.vod_id
     if (!vodId) return
-    const key = sourceIdentity(option.source_key, vodId)
+    const key = qualityKey(option.source_key, vodId, episode)
     const previous = read(quality, key)
     const needsProbe = shouldProbe(previous, manual)
     Object.assign(option, { lines: undefined, qualityState: needsProbe ? 'pending' : undefined }, previous?.value)
@@ -141,26 +141,24 @@ export function useSourceCatalog(deps: {
     let entry: Cached<LineOutcome>
     try {
       const lines = await owned(ProbePlayLines({ source_key: option.source_key, vod_id: vodId, global_id: 0, ep_num: episode }))
-      const remembered = lines.map(line => {
-        const good = previous?.value.lines?.find(row => row.index === line.index && row.name === line.name && row.ok)
-        return !line.ok && line.code && good ? { ...good, code: line.code, retry_after_seconds: line.retry_after_seconds } : line
-      })
+      // A line's retry deadline belongs to its URL. Only defer the whole group
+      // while every line is waiting, and wake at the first eligible deadline.
       const limited = lines.length > 0 && lines.every(line => line.code === 'RATE_LIMITED')
-      const retry = Math.max(0, ...lines.map(line => line.retry_after_seconds || 0)) || (limited ? 300 : 0)
+      const retry = lines.length ? Math.min(...lines.map(line => line.retry_after_seconds || 0)) : 0
       const unmeasured = lines.length > 0 && lines.every(line => !line.ok)
-      const value: LineOutcome = { lines: remembered, qualityState: limited ? 'limited' : 'ready' }
+      const value: LineOutcome = { lines, qualityState: limited ? 'limited' : unmeasured ? 'failed' : 'ready' }
       entry = unmeasured && previous
         ? { ...previous, value, refreshAt: Date.now() + FAILURE_MS, retryAt: undefined }
         : cacheResult(value, unmeasured ? FAILURE_MS : FRESH_MS)
-      if (retry) entry.retryAt = Date.now() + retry * 1000
+      if (retry) { entry.retryAt = Date.now() + retry * 1000; entry.refreshAt = Math.min(entry.refreshAt, entry.retryAt) }
     } catch (error) {
       const failure = normalizeApiError(error)
       if (!current() || failure.code === 'CANCELLED') return
       const limited = failure.code === 'RATE_LIMITED'
       const retry = failure.retryAfterSeconds ?? (limited ? 300 : 0)
-      const value: LineOutcome = { lines: previous?.value.lines, qualityState: limited ? 'limited' : previous?.value.lines?.some(line => line.ok) ? 'ready' : 'failed' }
+      const value: LineOutcome = { lines: undefined, qualityState: limited ? 'limited' : 'failed' }
       entry = previous ? { ...previous, value, refreshAt: Date.now() + FAILURE_MS } : cacheResult(value, FAILURE_MS, FAILURE_MS)
-      if (retry) entry.retryAt = Date.now() + retry * 1000
+      if (retry) { entry.retryAt = Date.now() + retry * 1000; entry.refreshAt = Math.min(entry.refreshAt, entry.retryAt) }
     }
     if (!current()) return
     if (entry.retryAt) entry.expiresAt = Math.max(entry.expiresAt, entry.retryAt)
@@ -181,7 +179,7 @@ export function useSourceCatalog(deps: {
     const needsDiscovery = new Set(rows.filter(row => row.source_key !== item.sourceKey
       && shouldProbe(read(discovery, discoveryKey(item, row.source_key)), manual)))
     const pending = rows.filter(row => needsDiscovery.has(row) || !!row.vod_id
-      && shouldProbe(read(quality, sourceIdentity(row.source_key, row.vod_id)), manual))
+      && shouldProbe(read(quality, qualityKey(row.source_key, row.vod_id, episode)), manual))
     if (!pending.length) return
 
     const token = ++generation
@@ -206,7 +204,7 @@ export function useSourceCatalog(deps: {
     }
   }
 
-  if (deps.active) watch(() => [deps.active?.(), deps.identity(), deps.sources()] as const, ([active]) => {
+  if (deps.active) watch(() => [deps.active?.(), deps.identity(), deps.sources(), deps.episode?.()] as const, ([active]) => {
     stopProbe()
     if (active) void buildSourceOptions(false)
   }, { immediate: true })

@@ -101,7 +101,7 @@ func (p *xiguaProvider) detail(ctx context.Context, id string) (map[string]any, 
 		root = obj(root[key])
 	}
 	if root == nil || (text(root["gid"]) != id && text(root["album_id"]) != id) {
-		return nil, schemaError(fmt.Errorf("Xigua detail does not match the requested video"))
+		return nil, schemaError(fmt.Errorf("unexpected video in Xigua detail"))
 	}
 	return root, nil
 }
@@ -204,7 +204,7 @@ func (p *xiguaProvider) Index(ctx context.Context, episode Episode) (Index, erro
 	}
 	duration, err := secondsMS(text(detail["duration"]))
 	if err != nil || duration <= 0 || text(detail["gid"]) != episode.EpisodeID || text(detail["album_id"]) != episode.SeriesID {
-		return Index{}, schemaError(fmt.Errorf("Xigua episode duration or identity does not match"))
+		return Index{}, schemaError(fmt.Errorf("unexpected Xigua episode duration or identity"))
 	}
 	return regularIndex(duration, xiguaSegmentMS), nil
 }
@@ -223,7 +223,7 @@ func (p *xiguaProvider) Segment(ctx context.Context, episode Episode, segment Se
 		return nil, 0, err
 	}
 	if text(root["start_time"]) != query.Get("start_time") || text(root["end_time"]) != query.Get("end_time") {
-		return nil, 0, schemaError(fmt.Errorf("Xigua barrage window does not match the request"))
+		return nil, 0, schemaError(fmt.Errorf("unexpected Xigua barrage window"))
 	}
 	rows := arr(root["data"])
 	if rows == nil && text(root["count"]) == "0" && root["data"] == nil {

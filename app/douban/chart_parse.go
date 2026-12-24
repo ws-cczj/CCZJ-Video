@@ -63,13 +63,6 @@ func isValidRating(s string) bool {
 	return err == nil && f > 0
 }
 
-// parseInfoFields 从 Info 字段解析 year、area
-// Info 格式: "2025-09-05(多伦多电影节) / 2026-05-15(美国) / 克里斯·埃文斯 / ..."
-func parseInfoFields(info string) (year, area string) {
-	year, area, _, _ = parseInfoFull(info)
-	return
-}
-
 // parseInfoFull 从 Info 字段完整解析 year、area、releaseDate、cast
 func parseInfoFull(info string) (year, area, releaseDate, cast string) {
 	if info == "" {

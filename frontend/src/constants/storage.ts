@@ -3,6 +3,7 @@ export const Storage = Object.freeze({
   segmentDatabase: 'tscache',
   segmentStore: 'segments',
   segmentMetadataStore: 'segment_meta',
+  segmentPlaylistStore: 'playlists',
   detailCache: 'cczj_detail_cache_v3',
   posterCache: 'poster_cache_v1',
   imageProxyCache: 'cczj_image_proxy_cache_v1',

@@ -90,13 +90,19 @@ const {
       </div>
     </div>
 
-    <details v-if="props.probe?.failure_kind && !props.probe.ok" class="source-probe-outcome">
+    <p v-if="props.source.auto_disabled_at" class="source-probe-outcome cczj-text-xs">{{ tr('sources.autoPaused') }}</p>
+    <p v-if="props.probe?.ok && props.probe.probe_time_unix" class="source-probe-outcome cczj-text-xs cczj-text-muted">
+      {{ tr('sources.checkedOK', { time: new Date(props.probe.probe_time_unix * 1000).toLocaleString(), ms: props.probe.latency_ms }) }}
+    </p>
+    <details v-if="props.probe?.probe_time_unix && !props.probe.ok" class="source-probe-outcome">
       <summary class="cczj-flex cczj-items-center cczj-gap-4">
-        <Tag variant="warning" size="sm">{{ tr(`sources.probeFailureKinds.${props.probe.failure_kind}`) }}</Tag>
+        <Tag variant="warning" size="sm">{{ tr(`sources.probeFailureKinds.${props.probe.failure_kind || 'unknown'}`) }}</Tag>
         <span v-if="props.probe.status_code" class="cczj-text-xs cczj-text-muted">HTTP {{ props.probe.status_code }}</span>
         <Icon name="chevron-down" :size="14" />
       </summary>
-      <p>{{ props.probe.error }}</p>
+      <p>{{ new Date(props.probe.probe_time_unix * 1000).toLocaleString() }} · {{ props.probe.latency_ms }} ms</p>
+      <p v-if="props.probe.last_success_unix">{{ tr('sources.lastSuccess', { time: new Date(props.probe.last_success_unix * 1000).toLocaleString() }) }}</p>
+      <p v-if="props.probe.error">{{ props.probe.error }}</p>
     </details>
 
     <!-- 折叠时的迷你进度条（仅运行时显示） -->
@@ -111,18 +117,19 @@ const {
     <div class="card-actions">
       <!-- 模式选择下拉 -->
       <SelectDropdown :model-value="props.mode" :options="[{ value: 'full', label: tr('sources.fullCollect') }, { value: 'incremental', label: tr('sources.incrementalCollect') }, { value: 'once', label: tr('sources.onceCollect') }]" @update:model-value="(v: any) => { emit('update-mode', String(v)) }" :disabled="isRunning(props.sourceKey) || isPaused(props.sourceKey)" size="sm" />
-      <input
-        v-if="props.mode === 'incremental'"
-        type="number"
-        class="hours-input-small"
-        min="1" max="168"
-        :value="props.hours || props.source.collect_hours || 24"
-        @input="(e: Event) => emit('update-hours', Number((e.target as HTMLInputElement).value))"
-        placeholder="h"
-        :disabled="isRunning(props.sourceKey) || isPaused(props.sourceKey)"
-        :title="tr('sources.lookbackHours')"
-      />
-      <span v-if="props.mode === 'incremental'" class="hours-suffix">{{ tr('sources.hourUnit') }}</span>
+      <label v-if="props.mode === 'incremental'" class="lookback-control cczj-inline-flex cczj-items-center cczj-gap-2 cczj-flex-shrink-0">
+        <input
+          type="number"
+          class="hours-input-small"
+          min="1" max="168"
+          :value="props.hours || props.source.collect_hours || 24"
+          @input="(e: Event) => emit('update-hours', Number((e.target as HTMLInputElement).value))"
+          :disabled="isRunning(props.sourceKey) || isPaused(props.sourceKey)"
+          :aria-label="tr('sources.lookbackHours')"
+          :title="tr('sources.lookbackHours')"
+        />
+        <span class="hours-suffix">{{ tr('sources.hourUnit') }}</span>
+      </label>
 
       <div class="action-spacer"></div>
 
@@ -327,7 +334,7 @@ const {
 
 /* === 操作按钮行 === */
 .card-actions {
-  @apply cczj-flex cczj-items-center cczj-gap-3;
+  @apply cczj-flex cczj-flex-wrap cczj-items-center cczj-gap-3;
   padding: 10px 18px 14px;
   border-top: 1px solid rgba(255,255,255,0.06);
 }
@@ -354,7 +361,7 @@ const {
 }
 .hours-input-small:focus { @apply cczj-border-primary cczj-outline-none; box-shadow: 0 0 0 2px var(--accent-alpha-10); }
 .hours-input-small:disabled { @apply cczj-opacity-40 cczj-cursor-not-allowed; }
-.hours-suffix { @apply cczj-text-11 cczj-text-muted; }
+.hours-suffix { @apply cczj-text-11 cczj-text-muted cczj-whitespace-nowrap; }
 .action-spacer { @apply cczj-flex-1; }
 .icon-btn {
   width: 34px; height: 34px;

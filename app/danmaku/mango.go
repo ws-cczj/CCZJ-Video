@@ -261,7 +261,7 @@ func (p *mangoProvider) Segment(ctx context.Context, episode Episode, segment Se
 		}
 		base, found := strings.CutSuffix(strings.TrimPrefix(target.Path, "/"), "/"+name)
 		if !found || !validMangoCDNVersion(base, episode.EpisodeID) {
-			return nil, 0, schemaError(fmt.Errorf("Mango CDN segment does not belong to the episode"))
+			return nil, 0, schemaError(fmt.Errorf("unexpected episode for Mango CDN segment"))
 		}
 		data, err := p.data(ctx, target.Host, target.Path, nil, "status", "0")
 		if err == nil {

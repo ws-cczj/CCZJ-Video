@@ -331,6 +331,13 @@ export class MatchRequest {
      * @param {Partial<MatchRequest>} [$$source = {}] - The source object to create the MatchRequest.
      */
     constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string[] | undefined}
+             */
+            this["retryProviders"] = undefined;
+        }
         if (!("localKey" in $$source)) {
             /**
              * @member
@@ -382,6 +389,7 @@ export class MatchRequest {
         }
         if (!("freshDays" in $$source)) {
             /**
+             * Retained for callers compiled with the previous cache policy.
              * @member
              * @type {number}
              */
@@ -397,7 +405,11 @@ export class MatchRequest {
      * @returns {MatchRequest}
      */
     static createFrom($$source = {}) {
+        const $$createField0_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("retryProviders" in $$parsedSource) {
+            $$parsedSource["retryProviders"] = $$createField0_0($$parsedSource["retryProviders"]);
+        }
         return new MatchRequest(/** @type {Partial<MatchRequest>} */($$parsedSource));
     }
 }
@@ -446,9 +458,9 @@ export class MatchResult {
      * @returns {MatchResult}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType2;
-        const $$createField1_0 = $$createType4;
-        const $$createField2_0 = $$createType6;
+        const $$createField0_0 = $$createType3;
+        const $$createField1_0 = $$createType5;
+        const $$createField2_0 = $$createType7;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("binding" in $$parsedSource) {
             $$parsedSource["binding"] = $$createField0_0($$parsedSource["binding"]);
@@ -612,8 +624,8 @@ export class Window {
      * @returns {Window}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType8;
-        const $$createField7_0 = $$createType9;
+        const $$createField0_0 = $$createType9;
+        const $$createField7_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("items" in $$parsedSource) {
             $$parsedSource["items"] = $$createField0_0($$parsedSource["items"]);
@@ -627,12 +639,12 @@ export class Window {
 
 // Private type creation functions
 const $$createType0 = Episode.createFrom;
-const $$createType1 = Binding.createFrom;
-const $$createType2 = $Create.Nullable($$createType1);
-const $$createType3 = Window.createFrom;
-const $$createType4 = $Create.Nullable($$createType3);
-const $$createType5 = MatchAttempt.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = Item.createFrom;
-const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = $Create.Array($Create.Any);
+const $$createType1 = $Create.Array($Create.Any);
+const $$createType2 = Binding.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);
+const $$createType4 = Window.createFrom;
+const $$createType5 = $Create.Nullable($$createType4);
+const $$createType6 = MatchAttempt.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = Item.createFrom;
+const $$createType9 = $Create.Array($$createType8);

@@ -6,7 +6,6 @@ import (
 	"cczjVideo/app/collect"
 	"cczjVideo/app/db"
 	"cczjVideo/app/model"
-	sourceservice "cczjVideo/app/source"
 	"context"
 	"database/sql"
 	"errors"
@@ -21,12 +20,13 @@ import (
 // - 后台周期采集根据每个源的模式决定是全量还是增量
 // - 增量模式使用 h 参数只拉最新资源
 type Scheduler struct {
-	runs    *Service
-	mu      sync.Mutex
-	ctx     context.Context
-	running bool
-	stopCh  chan struct{}
-	stopped chan struct{}
+	runs         *Service
+	mu           sync.Mutex
+	ctx          context.Context
+	running      bool
+	manualCancel context.CancelFunc
+	stopCh       chan struct{}
+	stopped      chan struct{}
 	// generation counts Start calls. Stop() waits only briefly for the running
 	// loop, so a superseded generation must be able to notice that a new one has
 	// taken over instead of reading the replacement channel as if it were its own.
@@ -90,10 +90,6 @@ func (s *Scheduler) Start() {
 	if !cfg.EnableBackground && !cfg.EnableInitialFullCollect && !cfg.EnableStartupCatchup {
 		s.stopAllSourceTimers()
 		return
-	}
-	// 冷却到期的自动停用源先放回采集池，再决定这轮采谁、给谁配定时器。
-	if n := sourceservice.RecoverAutoDisabledSources(); n > 0 {
-		s.logScheduler(fmt.Sprintf("%d 个自动停用的采集源冷却到期，已重新放回采集池", n))
 	}
 	s.mu.Lock()
 	if s.running {
@@ -312,13 +308,18 @@ func (s *Scheduler) runSourceCollect(sourceKey string, mode model.CollectMode, h
 	s.runSourceCollectAdmitted(sourceKey, mode, hours, nil)
 }
 func (s *Scheduler) runSourceCollectAdmitted(sourceKey string, mode model.CollectMode, hours int, admit func() bool) {
+	s.runSourceWithOwner(s.appContext(), s.stopChannel(), sourceKey, mode, hours, admit)
+}
+func (s *Scheduler) runSourceWithOwner(owner context.Context, stop <-chan struct{}, sourceKey string, mode model.CollectMode, hours int, admit func() bool) {
+	if owner.Err() != nil {
+		return
+	}
 	var entry *engineEntry
 
 	s.mu.Lock()
 	pageGap := s.pageGap
 	s.mu.Unlock()
-	appCtx := s.appContext()
-	appCtx, operationID := runContext(appCtx, appCtx, sourceKey)
+	appCtx, operationID := runContext(owner, owner, sourceKey)
 
 	var engineOpts []collect.EngineOption
 	engineOpts = append(engineOpts, collect.WithCollectMode(mode))
@@ -386,7 +387,7 @@ func (s *Scheduler) runSourceCollectAdmitted(sourceKey string, mode model.Collec
 		engine.Stop()
 		<-done
 		return
-	case <-s.stopChannel():
+	case <-stop:
 		// 优雅停止：通知引擎完成当前页后停止，并等待引擎结束
 		engine.Stop()
 		<-done
@@ -397,6 +398,9 @@ func (s *Scheduler) runSourceCollectAdmitted(sourceKey string, mode model.Collec
 // Stop 停止调度器的后台循环，并等待所有正在运行的采集引擎优雅结束
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
+	if s.manualCancel != nil {
+		s.manualCancel()
+	}
 	if !s.running {
 		s.mu.Unlock()
 		return
@@ -437,19 +441,56 @@ func (s *Scheduler) stopSourceTimersForGeneration(gen uint64) {
 	}
 }
 
-// TriggerNow 立即触发一次全量采集（不影响定时）
-func (s *Scheduler) TriggerNow() {
-	gen := s.currentGeneration()
-	s.launch(func() { s.runAllSourcesOnce(gen, model.CollectModeFull, 0) })
-}
-
-// TriggerOne 立即触发单个源的采集
-func (s *Scheduler) TriggerOne(sourceKey string, mode model.CollectMode, hours int) {
-	if sourceKey == "" {
-		s.TriggerNow()
-		return
+// The manual batch owns its cancellation even when the background loop has
+// never started, or its previous generation has already been stopped.
+func (s *Scheduler) startManual(owner context.Context, keys []string, mode model.CollectMode, hours int) bool {
+	if s.runs == nil || len(keys) == 0 || owner.Err() != nil {
+		return false
 	}
-	s.launch(func() { s.runSourceCollect(sourceKey, mode, hours) })
+	s.mu.Lock()
+	if s.manualCancel != nil {
+		s.mu.Unlock()
+		return false
+	}
+	ctx, cancel := context.WithCancel(owner)
+	s.manualCancel = cancel
+	gap := s.sourceGap
+	s.mu.Unlock()
+	finish := func() {
+		cancel()
+		s.mu.Lock()
+		s.manualCancel = nil
+		s.mu.Unlock()
+		if s.runs.emit != nil {
+			s.runs.emit("collect:schedule-changed", map[string]any{"manual": false})
+		}
+	}
+	if !s.launch(func() {
+		defer finish()
+		for i, key := range keys {
+			if i > 0 && gap > 0 {
+				timer := time.NewTimer(gap)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			row, err := db.GetSourceByKeyContext(ctx, key)
+			if err != nil || row.Enabled != 1 || row.GetKind() != model.SourceKindVideo {
+				continue
+			}
+			s.runSourceWithOwner(ctx, nil, key, mode, hours, func() bool { return ctx.Err() == nil })
+		}
+	}) {
+		finish()
+		return false
+	}
+	return true
 }
 
 // UpdateSourceSchedule 更新某个源的后台采集配置
@@ -499,13 +540,13 @@ type SourceScheduleItem struct {
 func (s *Scheduler) IsRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.running
+	return s.running || s.manualCancel != nil
 }
 
 func (s *Scheduler) Status() SchedulerStatus {
 	s.mu.Lock()
 	cfg := GetScheduleConfig()
-	running := s.running
+	running := s.running || s.manualCancel != nil
 	bgEnabled := cfg.EnableBackground
 	everySec := cfg.BackgroundIntervalSeconds
 	if everySec <= 0 {
@@ -544,7 +585,7 @@ func (s *Scheduler) Status() SchedulerStatus {
 		srcItems = append(srcItems, item)
 	}
 
-	note := fmt.Sprintf("独立定时器模式: 每个源按各自配置间隔采集")
+	note := "独立定时器模式: 每个源按各自配置间隔采集"
 	if !bgEnabled {
 		// ⭐ 统计实际启用定时采集的源数量
 		enabledCount := 0
@@ -606,14 +647,6 @@ func (s *Scheduler) isCurrentGeneration(gen uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return gen == s.generation
-}
-
-// currentGeneration snapshots the generation counter so a manual trigger stops
-// alongside whichever background loop is live right now.
-func (s *Scheduler) currentGeneration() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.generation
 }
 
 // stopChannel snapshots the current stop signal so callers never race with the

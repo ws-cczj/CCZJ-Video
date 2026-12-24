@@ -107,7 +107,7 @@ func GetIncompleteDoubanInfoContext(ctx context.Context, limit int) ([]*DoubanIn
 				OR TRIM(COALESCE(complete.douban_votes, '')) != ''
 			  )
 		)
-		AND (douban_cooldown_until IS NULL OR douban_cooldown_until < ?)
+		AND (douban_rating_until IS NULL OR douban_rating_until <= ?)
 		ORDER BY douban_last_attempt_at ASC, updated_at ASC LIMIT ?`
 	err := ReadDB().SelectContext(ctx, &rows, q,
 		time.Now().Format(doubanCooldownFormat), limit)

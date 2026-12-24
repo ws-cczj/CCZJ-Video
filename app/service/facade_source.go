@@ -43,6 +43,9 @@ func (a *App) CreateSource(ctx context.Context, s *model.Source) (*model.Source,
 		if err := a.sources.Add(ctx, s); err != nil {
 			return nil, err
 		}
+		if a.app != nil && s.GetKind() == model.SourceKindVideo {
+			a.app.Event.Emit("source:created", s)
+		}
 		return s, nil
 	})
 }

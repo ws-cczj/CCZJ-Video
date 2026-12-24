@@ -22,7 +22,7 @@ func updateDirectory() (string, error) {
 				return dir, nil
 			}
 		}
-		return "", fmt.Errorf("Android update storage is unavailable")
+		return "", errors.New("update storage is unavailable on Android")
 	case "ios":
 		return "", fmt.Errorf("iOS updates are handled outside the app")
 	}

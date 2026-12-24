@@ -30,7 +30,11 @@ func (s *Service) ServePosterCard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid poster URL", http.StatusBadRequest)
 		return
 	}
-	data, contentType, err := s.posterCardBytes(r.Context(), rawURL)
+	result, err := s.cards.Do(r.Context(), rawURL, func(ctx context.Context) (imageRead, error) {
+		data, mime, err := s.posterCardBytes(ctx, rawURL)
+		return imageRead{data: data, contentType: mime}, err
+	})
+	data, contentType := result.data, result.contentType
 	if r.Context().Err() != nil {
 		return
 	}

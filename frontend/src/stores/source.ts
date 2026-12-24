@@ -1,7 +1,8 @@
 import { CCZJ } from '../constants/cczj'
 import { defineStore } from 'pinia'
 import { tr } from '../locales'
-import { ref, computed } from 'vue'
+import { onBackendEvent } from '../api/events'
+import { ref, computed, onScopeDispose } from 'vue'
 import { GetAllSources, GetSourceStats, GetSetting, SetSetting, WriteLog, normalizeApiError } from '../api/app'
 import { useErrorStore } from './error'
 import type { SourceStat } from '../types'
@@ -18,9 +19,16 @@ interface SourceRow {
   collect_limit?: number
   collect_hours?: number
   enabled?: number | boolean
+  auto_disabled_at?: number
   created_at?: string
   /** 声明式采集策略文档（JSON 文本），由扩展包或手写配置产生，空表示内置 standard_cms */
   strategy_config?: string
+}
+
+function decodeSource(value: unknown): SourceRow {
+  const row = object(value)
+  text(row.source_key); text(row.name); text(row.api_url)
+  return row as unknown as SourceRow
 }
 
 export const useSourceStore = defineStore('source', () => {
@@ -55,16 +63,16 @@ export const useSourceStore = defineStore('source', () => {
       if (generation.isCurrent(seq)) useErrorStore().fromError(tr('errors.loadSourcesFailed'), e)
     })
     try {
-      const rows = list(await pending, value => {
-        const row = object(value)
-        text(row.source_key); text(row.name); text(row.api_url)
-        return row as unknown as SourceRow
-      })
+      const rows = list(await pending, decodeSource)
       if (!generation.isCurrent(seq)) { trace('discarded_stale_response', { count: String(rows.length) }); return }
       sources.value = rows
       trace('published', { count: String(rows.length), source_keys: rows.map(row => row.source_key).join(',') })
       loaded.value = true
       if (!rows.some(src => src.source_key === currentSourceKey.value)) {
+        if (rows.length <= 1) {
+          currentSourceKey.value = rows[0]?.source_key || ''
+          return
+        }
         let savedKey = ''
         try { savedKey = await GetSetting(DEFAULT_SOURCE_KEY) } catch { /* use first source */ }
         if (!generation.isCurrent(seq)) return
@@ -93,9 +101,22 @@ export const useSourceStore = defineStore('source', () => {
     try { await run } finally { if (inflight === run) inflight = null }
   }
 
+  onScopeDispose(onBackendEvent('source:health-changed', () => {
+    if (loaded.value || loading.value) void loadSources(true).catch(error => useErrorStore().fromError(tr('errors.loadSourcesFailed'), error))
+  }))
+
   async function switchSource(key: string): Promise<void> {
     await SetSetting(DEFAULT_SOURCE_KEY, key)
     currentSourceKey.value = key
+  }
+
+  function publishCreatedSource(value: unknown): void {
+    const source = decodeSource(value)
+    const wasEmpty = sources.value.length === 0
+    if (!sources.value.some(row => row.source_key === source.source_key)) {
+      sources.value = [...sources.value, source]
+    }
+    if (wasEmpty && source.source_key) currentSourceKey.value = source.source_key
   }
 
   return {
@@ -106,6 +127,7 @@ export const useSourceStore = defineStore('source', () => {
     loaded,
     currentSource,
     loadSources,
+    publishCreatedSource,
     switchSource,
   }
 })

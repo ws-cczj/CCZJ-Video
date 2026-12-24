@@ -96,10 +96,9 @@ type Page struct {
 // （靠响应头 cf-mitigated: challenge + Server: cloudflare，不看状态码）。
 // 详见 reports/06 §4.4。
 var (
-	htmlDoctypeRe = regexp.MustCompile(`(?i)^\s*(<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])`)
-	loginFormRe   = regexp.MustCompile(`(?i)<input[^>]+type\s*=\s*["']?password`)
-	loginTitleRe  = regexp.MustCompile(`(?i)<title[^>]*>[^<]*(登录|登入|登陆|sign\s*in|log\s*in|login)[^<]*</title>`)
-	captchaRe     = regexp.MustCompile(`(?i)(captcha|验证码|人机验证|滑动验证|安全验证)`)
+	loginFormRe  = regexp.MustCompile(`(?i)<input[^>]+type\s*=\s*["']?password`)
+	loginTitleRe = regexp.MustCompile(`(?i)<title[^>]*>[^<]*(登录|登入|登陆|sign\s*in|log\s*in|login)[^<]*</title>`)
+	captchaRe    = regexp.MustCompile(`(?i)(captcha|验证码|人机验证|滑动验证|安全验证)`)
 )
 
 // guardFormat 在解析之前先确认响应体是不是配置声明的那种形态。

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isAndroidRuntime } from '../api/runtime'
 import VirtualGrid from '../components/VirtualGrid.vue'
 import { CCZJ } from '../constants/cczj'
 defineOptions({ name: 'Detail' })
@@ -8,6 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { GetRecentHistory, DeleteVideo, GetVideoList, GetSimilarVideos, DoubanUpdateVideo, normalizeApiError, FindSourcesByGlobalId } from '../api/app'
 import { useSourceStore } from '../stores/source'
 import { useVideoStore } from '../stores/video'
+import { downloadErrorCode } from '../api/download'
 import { useDownloadStore } from '../stores/download'
 import { useConfirmStore } from '../stores/confirm'
 import { useErrorStore } from '../stores/error'
@@ -276,36 +278,41 @@ async function downloadEpisode(ep: Episode): Promise<void> {
   const key = epKey(ep)
   if (downloadingEpKeys.value.has(key)) return
 
-  // 检查是否已有下载任务（重复下载提示覆盖）
-  const existing = downloadStore.findStatusForVideo({ vod_id: String(video.value.vod_id || ''), ep_num: ep.ep_num })
-  if (existing) {
-    const ok = await confirmStore.confirm({
-      title: t('detail.duplicateDownload'),
-      message: t('detail.duplicateDownloadMessage', { name: ep.ep_name || t('detail.episode', { num: ep.ep_num }) }),
-      okText: t('detail.duplicateDownloadOk'),
-      cancelText: t('common.cancel'),
-    })
-    if (!ok) return
-  }
-
   downloadingEpKeys.value.add(key)
+  downloadError.value = null
   try {
-    const fn = buildEpisodeFilename(video.value.vod_name || t('search.video'), ep.ep_num, ep.ep_name, ep.ep_url)
-    await downloadStore.startDownload({
+    const target = {
       url: resolveEpisodeUrl(ep),
-      filename: fn,
+      filename: buildEpisodeFilename(video.value.vod_name || t('search.video'), ep.ep_num, ep.ep_name, ep.ep_url),
       vod_name: video.value.vod_name,
       ep_name: ep.ep_name,
       source_key: sourceKey.value,
       vod_id: String(video.value.vod_id || ''),
       ep_num: ep.ep_num,
-      force: true,
-    })
+    }
+    await downloadStore.init()
+    if (detailDisposed || !detailActive.value) return
+    const directory = downloadStore.dir
+    try {
+      await downloadStore.startDownload(target)
+    } catch (err) {
+      if (downloadErrorCode(err) !== 'DOWNLOAD_DUPLICATE') throw err
+      if (detailDisposed || !detailActive.value) return
+      const confirmed = await confirmStore.confirm({
+        title: t('detail.duplicateDownload'),
+        message: t('detail.duplicateDownloadMessage', { name: target.filename }),
+        okText: t('detail.duplicateDownloadOk'),
+        cancelText: t('common.cancel'),
+      })
+      if (!confirmed || detailDisposed || !detailActive.value) return
+      if (directory !== downloadStore.dir) throw new Error(t('detail.downloadTargetChanged'))
+      await downloadStore.startDownload({ ...target, force: true })
+    }
   } catch (e: any) {
     const msg = normalizeApiError(e).message || t('detail.downloadFailed')
     if (msg !== t('common.cancel')) downloadError.value = msg
   } finally {
-    setTimeout(() => downloadingEpKeys.value.delete(key), 200)
+    downloadingEpKeys.value.delete(key)
   }
 }
 
@@ -693,7 +700,7 @@ onMounted(async () => {
 onActivated(async () => {
   if(!detailMountedReady)return
   // Playback may have handed off to another source in the shared store.
-  if(loading.value||!videoStore.hasCurrentDetail(sourceKey.value,vodId.value,globalId.value))await loadDetail()
+  if(loading.value||!videoStore.canReuseDetail(sourceKey.value,vodId.value,globalId.value))await loadDetail()
   else detailToken=detailGeneration.begin()
   scheduleDetailRefresh(true,true)
 })
@@ -961,7 +968,7 @@ onBeforeUnmount(() => {
             :style="{ '--cczj-motion-delay': `${i * 60}ms` }"
           >
             <div class="similar-cover cczj-relative cczj-rounded cczj-overflow-hidden cczj-bg-secondary cczj-border">
-              <RemoteImage v-if="item.vod_pic" :src="item.vod_pic" :alt="item.vod_name" loading="lazy" class="cczj-w-full cczj-h-full cczj-block" />
+              <RemoteImage :poster-thumbnail="isAndroidRuntime()" v-if="item.vod_pic" :src="item.vod_pic" :alt="item.vod_name" loading="lazy" class="cczj-w-full cczj-h-full cczj-block" />
               <div v-else class="similar-cover-empty cczj-flex cczj-items-center cczj-justify-center cczj-bg-secondary cczj-text-muted">
                 <Icon name="film" :size="24" />
               </div>

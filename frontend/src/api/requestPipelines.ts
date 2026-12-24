@@ -7,7 +7,7 @@ export interface RequestIdentity { readonly requestId: string; readonly flightId
 export type PipelineRequest<T> = CancellablePromise<T> & { readonly request: RequestIdentity }
 type Pending<T> = Promise<T> & { cancel?: (cause?: unknown) => unknown }
 interface Subscriber { resolve: (value: unknown) => void; reject: (error: unknown) => void }
-interface Flight { id: string; pending?: Pending<unknown>; subscribers: Set<Subscriber>; key?: string; finished: boolean }
+interface Flight { id: string; name: string; pending?: Pending<unknown>; subscribers: Set<Subscriber>; key?: string; finished: boolean }
 interface Stat { pipeline: string; requested: number; dispatched: number; joined: number; active: number; cancelled: number; failed: number; rejected: number }
 
 // Match the JSON values actually sent over IPC: object key order is irrelevant,
@@ -55,7 +55,7 @@ export function createRequestPipelines(limit = 128) {
     const joined = !!flight
     if (!flight) {
       if (policy === 'refresh') { revision++; key = `${revision}:${pipeline}:${argumentsKey}` }
-      flight = { id: nextID(), subscribers: new Set(), key, finished: false }
+      flight = { id: nextID(), name, subscribers: new Set(), key, finished: false }
       if (shared && activeReads >= limit) {
         row.rejected++
         if (observed) recordTimeline('request.finish',{name:pipeline,request_id:requestId,flight_id:flight.id,outcome:'failed',code:'UNAVAILABLE',duration_ms:0},context)
@@ -110,7 +110,12 @@ export function createRequestPipelines(limit = 128) {
     }
     return request
   }
-  return { run, snapshot: () => [...stats.values()].map(row => ({ ...row })) }
+  // Background commits arrive without a local write. Preserve existing subscribers
+  // and concurrency accounting, but never join a pre-commit read after that event.
+  function separateReads(...names: string[]): void {
+    for (const [key, flight] of reads) if (names.includes(flight.name)) reads.delete(key)
+  }
+  return { run, separateReads, snapshot: () => [...stats.values()].map(row => ({ ...row })) }
 }
 
 export const requestPipelines = createRequestPipelines()

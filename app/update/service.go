@@ -310,33 +310,36 @@ func (s *Service) PendingInstallInfo() PendingInstall {
 	return PendingInstall{Available: true, Path: record.Path, Version: record.Version}
 }
 
-// InstallOnShutdown 兑现「退出时安装」的安排，由应用的关停流程在最后一步调用。
-//
-// keep 为真表示这次退出其实是一次重启：RestartApp 已经把同一个 exe 又拉起一份，
-// 新进程立刻重新锁住文件，这时候换不动，还会在下次启动留下一条 swap_failed
-// ——用户看到的是"我没取消过的安排却报失败"。所以这次把安排原样留着，等一次真正的退出。
-//
-// 返回的 error 只供关停流程写日志：换不成不该拖住退出，更不该拦住窗口关闭。
-func (s *Service) InstallOnShutdown(keep bool) error {
-	record, ok := s.readPendingInstall()
-	if !ok {
-		return nil
-	}
+// PrepareExitInstall consumes one exit plan while settings are still open.
+// The returned action performs the final artifact check after shutdown.
+func (s *Service) PrepareExitInstall(keep bool) (func() error, error) {
 	if keep {
-		applog.Info("[Updater] 这次退出是重启，退出时安装留到下次真正退出（目标版本 %q）", record.Version)
-		return nil
+		return nil, nil
 	}
-	// 先清记录再起脚本：这次要么兑现了，要么放弃了，下次启动不该再看到同一条安排。
-	// 真没换成，脚本的回执会说话（见 LastInstallReport），更新也会被重新提示出来。
+	raw, err := s.settings.Get(settingPendingInstall)
+	if err != nil {
+		return nil, apperror.Wrap(apperror.Storage, err, "读取退出安装安排失败")
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var record pendingInstallRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil || strings.TrimSpace(record.Path) == "" {
+		applog.Warn("[Updater] 退出安装安排无效，跳过安装")
+		return nil, nil
+	}
 	if err := s.clearPendingInstall(); err != nil {
-		applog.Warn("[Updater] 退出时安装记录没能清掉: %v", err)
+		return nil, apperror.Wrap(apperror.Storage, err, "清除退出安装安排失败")
 	}
-	if err := updater.SwapOnExit(record.Path); err != nil {
-		applog.Warn("[Updater] 退出时安装没能交给脚本: %v", err)
+	return func() error { return updater.SwapOnExit(record.Path) }, nil
+}
+
+func (s *Service) InstallOnShutdown(keep bool) error {
+	install, err := s.PrepareExitInstall(keep)
+	if err != nil || install == nil {
 		return err
 	}
-	applog.Info("[Updater] 退出时替换已交给脚本（目标版本 %q）", record.Version)
-	return nil
+	return install()
 }
 
 // reconcilePendingInstall 清掉一条已经不需要兑现的安排：此刻跑着的正是当初安排要装的版本，

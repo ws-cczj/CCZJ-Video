@@ -285,6 +285,9 @@ func (m *Manager) RoundTrip(category string, base http.RoundTripper, original *h
 				decision = "shared_reuse"
 				return reply.response(original), nil
 			}
+			if failure == context.Canceled && original.Context().Err() == nil {
+				return m.RoundTrip(category, base, original)
+			}
 			if failure != nil {
 				return nil, failure
 			}
@@ -344,6 +347,7 @@ func (m *Manager) RoundTrip(category string, base http.RoundTripper, original *h
 		}
 		until = next
 	}
+	reservedUntil := until
 	var pending *entry
 	if query {
 		pending = &entry{until: until, done: make(chan struct{})}
@@ -362,6 +366,15 @@ func (m *Manager) RoundTrip(category string, base http.RoundTripper, original *h
 	}
 	settle := func(reply *responseCopy, failure error) {
 		settleOnce.Do(func() {
+			if longCooldown && reply == nil && (apperror.CodeOf(failure) == apperror.Cancelled || original.Context().Err() == context.Canceled && failure == nil) {
+				cleanup, stop := context.WithTimeout(context.WithoutCancel(m.owner), time.Second)
+				err := m.store.cancelProbe(cleanup, key, reservedUntil)
+				stop()
+				if err != nil {
+					applog.Warn("[Network] 释放取消的探测记录失败: %v", err)
+				}
+				failure = context.Canceled
+			}
 			if pending == nil {
 				return
 			}
@@ -374,7 +387,7 @@ func (m *Manager) RoundTrip(category string, base http.RoundTripper, original *h
 			if longCooldown && !m.closed && m.entries[key] == pending && reply != nil {
 				m.keep(key, pending, reply)
 			}
-			if (!longCooldown || m.closed) && m.entries[key] == pending {
+			if (!longCooldown || m.closed || failure == context.Canceled) && m.entries[key] == pending {
 				delete(m.entries, key)
 			}
 			done := pending.done

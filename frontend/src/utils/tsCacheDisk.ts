@@ -21,9 +21,20 @@ interface DiskSegmentMeta {
 }
 
 const DB_NAME = CCZJ.Storage.segmentDatabase
-const DB_VERSION = 2
+const DB_VERSION = 3
 const STORE_NAME = CCZJ.Storage.segmentStore
 const META_STORE_NAME = CCZJ.Storage.segmentMetadataStore
+const PLAYLIST_STORE_NAME = CCZJ.Storage.segmentPlaylistStore
+const MAX_DISK_PLAYLISTS = 32
+const MAX_PLAYLIST_CHARS = 128 * 1024
+
+export type DiskPlaylistKey = [episodeKey: string, rootURL: string, url: string]
+export interface DiskPlaylist {
+  text: string
+  expiresAt: number
+  freshUntil?: number
+  localResume?: boolean
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -36,17 +47,19 @@ function openDatabase(): Promise<IDBDatabase> {
       reject((request.readyState === 'done' && request.error) || new Error('segment cache database is unavailable'))
     }
     const timer = setTimeout(fail, 1000)
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = event => {
       if (settled) { request.transaction?.abort(); return }
       const db = request.result
-      // The segment cache is disposable. A schema change discards it instead
-      // of attempting to migrate opaque media blobs in the browser.
-      if (db.objectStoreNames.contains(STORE_NAME)) db.deleteObjectStore(STORE_NAME)
-      if (db.objectStoreNames.contains(META_STORE_NAME)) db.deleteObjectStore(META_STORE_NAME)
-      db.createObjectStore(STORE_NAME, { keyPath: 'url' })
-      const metadata = db.createObjectStore(META_STORE_NAME, { keyPath: 'url' })
-      metadata.createIndex('episodeKey', 'episodeKey', { unique: false })
-      metadata.createIndex('ts', 'ts', { unique: false })
+      // Apply the v2 schema before the additive playlist upgrade.
+      if (event.oldVersion < 2) {
+        if (db.objectStoreNames.contains(STORE_NAME)) db.deleteObjectStore(STORE_NAME)
+        if (db.objectStoreNames.contains(META_STORE_NAME)) db.deleteObjectStore(META_STORE_NAME)
+        db.createObjectStore(STORE_NAME, { keyPath: 'url' })
+        const metadata = db.createObjectStore(META_STORE_NAME, { keyPath: 'url' })
+        metadata.createIndex('episodeKey', 'episodeKey', { unique: false })
+        metadata.createIndex('ts', 'ts', { unique: false })
+      }
+      db.createObjectStore(PLAYLIST_STORE_NAME).createIndex('expiresAt', 'expiresAt')
     }
     request.onsuccess = () => {
       if (settled) { request.result.close(); return }
@@ -75,9 +88,9 @@ function waitForRequest<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 /**
- * Owns the browser-side binary segment cache and its metadata indexes.
- * Playback reads one segment at a time. Episode metadata is used for pruning
- * and invalidation, never to restore a whole episode into the playback heap.
+ * Owns the browser-side playlists, binary segments and metadata indexes.
+ * Episode identity groups invalidation. Playback reads individual resources so
+ * opening cached media does not restore the whole episode into memory.
  */
 export class SegmentDiskCache {
   private maintenancePaused = false
@@ -178,6 +191,18 @@ export class SegmentDiskCache {
     }
   }
 
+  async hasSegment(url: string): Promise<boolean> {
+    const db = await this.acquire()
+    try {
+      const transaction = db.transaction([STORE_NAME, META_STORE_NAME], 'readonly')
+      const metadata = waitForRequest(transaction.objectStore(META_STORE_NAME).get(url)) as Promise<DiskSegmentMeta | undefined>
+      const key = waitForRequest(transaction.objectStore(STORE_NAME).getKey(url))
+      const [entry, stored] = await Promise.all([metadata, key])
+      return !!entry && stored === url && Number.isFinite(entry.ts) && Date.now() - entry.ts <= this.ttlMs &&
+        Number.isFinite(entry.size) && entry.size > 0 && entry.size <= this.maxBytes
+    } finally { this.release() }
+  }
+
   async dropSegment(url: string): Promise<void> {
     const db = await this.acquire()
     try {
@@ -188,12 +213,63 @@ export class SegmentDiskCache {
     } finally { this.release() }
   }
 
+  async loadPlaylist(key: DiskPlaylistKey): Promise<DiskPlaylist | null> {
+    const db = await this.acquire()
+    try {
+      const transaction = db.transaction(PLAYLIST_STORE_NAME, 'readonly')
+      const entry: unknown = await waitForRequest(transaction.objectStore(PLAYLIST_STORE_NAME).get(key))
+      if (!entry || typeof entry !== 'object') return null
+      const { text, expiresAt, freshUntil, localResume } = entry as Partial<DiskPlaylist>
+      const now = Date.now()
+      if (typeof text !== 'string' || text.length > MAX_PLAYLIST_CHARS || typeof expiresAt !== 'number' ||
+          !Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + this.ttlMs) return null
+      return { text, expiresAt, freshUntil: Number.isFinite(freshUntil) ? freshUntil : expiresAt, localResume: localResume === true }
+    } finally { this.release() }
+  }
+
+  async savePlaylist(key: DiskPlaylistKey, entry: Omit<DiskPlaylist, 'expiresAt'>, current: () => boolean): Promise<void> {
+    if (entry.text.length > MAX_PLAYLIST_CHARS) return
+    const db = await this.acquire()
+    try {
+      const now = Date.now()
+      if (!current()) return
+      const transaction = db.transaction(PLAYLIST_STORE_NAME, 'readwrite')
+      const store = transaction.objectStore(PLAYLIST_STORE_NAME)
+      store.put({ ...entry, expiresAt: now + this.ttlMs } satisfies DiskPlaylist, key)
+      const age = store.index('expiresAt')
+      const expired = age.getAllKeys(IDBKeyRange.upperBound(now))
+      expired.onsuccess = () => {
+        for (const expiredKey of expired.result) store.delete(expiredKey)
+        const count = store.count()
+        count.onsuccess = () => {
+          const excess = count.result - MAX_DISK_PLAYLISTS
+          if (excess <= 0) return
+          const oldest = age.getAllKeys(undefined, excess)
+          oldest.onsuccess = () => { for (const oldKey of oldest.result) store.delete(oldKey) }
+        }
+      }
+      await waitForTransaction(transaction)
+    } finally { this.release() }
+  }
+
+  async dropPlaylistsForMedia(episodeKey: string, rootURL: string): Promise<void> {
+    const db = await this.acquire()
+    try {
+      const transaction = db.transaction(PLAYLIST_STORE_NAME, 'readwrite')
+      const store = transaction.objectStore(PLAYLIST_STORE_NAME)
+      const keys = store.getAllKeys(IDBKeyRange.bound([episodeKey, rootURL], [episodeKey, rootURL, []]))
+      keys.onsuccess = () => { for (const key of keys.result) store.delete(key) }
+      await waitForTransaction(transaction)
+    } finally { this.release() }
+  }
+
   async clear(): Promise<void> {
     const db = await this.acquire()
     try {
-      const transaction = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite')
+      const transaction = db.transaction([STORE_NAME, META_STORE_NAME, PLAYLIST_STORE_NAME], 'readwrite')
       transaction.objectStore(STORE_NAME).clear()
       transaction.objectStore(META_STORE_NAME).clear()
+      transaction.objectStore(PLAYLIST_STORE_NAME).clear()
       await waitForTransaction(transaction)
     } finally {
       this.release()
@@ -212,25 +288,30 @@ export class SegmentDiskCache {
     if (wanted.length === 0) return 0
     const db = await this.acquire()
     try {
-      const readTransaction = db.transaction(META_STORE_NAME, 'readonly')
-      const request = readTransaction.objectStore(META_STORE_NAME).getAll()
-      const entries = await waitForRequest(request) as DiskSegmentMeta[]
-      await waitForTransaction(readTransaction)
-
-      const urls = entries
-        .filter((entry) => wanted.some((prefix) => entry.episodeKey.startsWith(prefix)))
-        .map((entry) => entry.url)
-      if (urls.length === 0) return 0
-
-      const deleteTransaction = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite')
-      const segmentStore = deleteTransaction.objectStore(STORE_NAME)
-      const metadataStore = deleteTransaction.objectStore(META_STORE_NAME)
-      for (const url of urls) {
-        segmentStore.delete(url)
-        metadataStore.delete(url)
+      const transaction = db.transaction([STORE_NAME, META_STORE_NAME, PLAYLIST_STORE_NAME], 'readwrite')
+      const segmentStore = transaction.objectStore(STORE_NAME)
+      const metadataStore = transaction.objectStore(META_STORE_NAME)
+      const playlistStore = transaction.objectStore(PLAYLIST_STORE_NAME)
+      const matches = (identity: unknown) =>
+        typeof identity === 'string' && wanted.some(prefix => identity.startsWith(prefix))
+      let removed = 0
+      const metadata = metadataStore.getAll()
+      metadata.onsuccess = () => {
+        for (const entry of metadata.result as DiskSegmentMeta[]) {
+          if (!matches(entry.episodeKey)) continue
+          segmentStore.delete(entry.url)
+          metadataStore.delete(entry.url)
+          removed++
+        }
       }
-      await waitForTransaction(deleteTransaction)
-      return urls.length
+      const playlists = playlistStore.getAllKeys()
+      playlists.onsuccess = () => {
+        for (const key of playlists.result) {
+          if (Array.isArray(key) && matches(key[0])) playlistStore.delete(key)
+        }
+      }
+      await waitForTransaction(transaction)
+      return removed
     } finally {
       this.release()
     }

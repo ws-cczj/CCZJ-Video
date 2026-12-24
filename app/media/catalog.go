@@ -70,6 +70,8 @@ type VideoListResp struct {
 	Videos     []*model.Video `json:"videos"`
 	Total      int            `json:"total"`
 	NextCursor string         `json:"next_cursor"`
+	PageCount  int            `json:"page_count,omitempty"`
+	PageSize   int            `json:"page_size,omitempty"`
 	// LocalVideos carries catalog-only matches the upstream search missed,
 	// e.g. "是，大臣" for keyword "大臣" when the source API matches prefixes.
 	LocalVideos []*model.Video `json:"local_videos,omitempty"`
@@ -257,6 +259,7 @@ func (s *Service) Search(ctx context.Context, req VideoSearchReq) (*VideoListRes
 		}
 		return nil, apperror.Wrap(apperror.Unavailable, err, "remote search")
 	}
+	pageCount, pageSize := fetched.SearchPagination(req.Page, req.PageSize)
 	fetched.List, err = db.FilterSourceCollectVideos(req.SourceKey, fetched.List)
 	if err != nil {
 		return nil, apperror.Wrap(apperror.Storage, err, "读取禁用类型失败")
@@ -295,7 +298,7 @@ func (s *Service) Search(ctx context.Context, req VideoSearchReq) (*VideoListRes
 			v.VodDownUrl = ""
 		}
 	}
-	resp := &VideoListResp{Videos: fetched.List, Total: fetched.Total.Int()}
+	resp := &VideoListResp{Videos: fetched.List, Total: fetched.Total.Int(), PageCount: pageCount, PageSize: pageSize}
 	if req.Page == 1 {
 		resp.LocalVideos = s.searchLocalCatalog(ctx, req.SourceKey, keyword, remoteIDs)
 	}

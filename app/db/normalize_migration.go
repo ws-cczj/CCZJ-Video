@@ -61,7 +61,7 @@ func migrateNormalizeAreaValues(tx *sqlx.Tx) error {
 // migrateRetitleGlobalVideo 用新的标题归一化重算 name_norm，然后合并因此撞上同一身份的
 // 行。和 v2/v3 同一套动作，差别只在于这次必须先把唯一索引删掉：待合并的重复行
 // 正躺在库里，索引会当场把 UPDATE 挡成 UNIQUE constraint failed。
-// 索引由迁移结束后 runMigrations 里的 createIndexes 在同一批建回来。
+// 索引由迁移结束后 runMigrations 里的 createDatabaseIndexes 在同一批建回来。
 func migrateRetitleGlobalVideo(tx *sqlx.Tx) error {
 	exists, err := tableExists(tx, "global_video")
 	if err != nil || !exists {

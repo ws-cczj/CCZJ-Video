@@ -140,21 +140,20 @@ func UpdateSourceMetadataContext(ctx context.Context, s *model.Source) error {
 	if err := ensureUniqueVideoEndpoint(ctx, tx, s, true); err != nil {
 		return err
 	}
-	var enabled int
-	if err := tx.GetContext(ctx, &enabled, `SELECT enabled FROM sources WHERE source_key=?`, s.SourceKey); err != nil {
-		return err
-	}
 	if err := updateSourceContext(ctx, tx, s, true); err != nil {
 		return err
 	}
-	if enabled != 1 && s.Enabled == 1 {
-		if err := ResetSourceHealth(tx, s.SourceKey); err != nil {
-			return err
-		}
-	}
 	return tx.Commit()
 }
-func updateSourceContext(ctx context.Context, executor sqlx.ExtContext, s *model.Source, preserve bool) error {
+
+func resetSourceObservations(tx *sqlx.Tx, key string) error {
+	if err := ResetSourceHealth(tx, key); err != nil {
+		return err
+	}
+	return ResetCollectCursor(tx, key)
+}
+
+func updateSourceContext(ctx context.Context, executor *sqlx.Tx, s *model.Source, preserve bool) error {
 	if s == nil {
 		return fmt.Errorf("source is required")
 	}
@@ -165,6 +164,32 @@ func updateSourceContext(ctx context.Context, executor sqlx.ExtContext, s *model
 	if err := model.ValidateSourceKind(model.SourceKind(s.Kind)); err != nil {
 		return err
 	}
+	var prior model.Source
+	if err := executor.GetContext(ctx, &prior, `SELECT * FROM sources WHERE source_key=?`, s.SourceKey); err != nil {
+		return err
+	}
+	if preserve && prior.GetKind() != model.SourceKindVideo {
+		return fmt.Errorf("非视频源不能从视频来源入口修改")
+	}
+	if prior.GetKind() == model.SourceKindVideo {
+		strategy := s.StrategyConfig
+		if preserve && !s.ReplaceStrategy && strategy == "" {
+			strategy = prior.StrategyConfig
+		}
+		advanced := s.AdvConfigRaw
+		if preserve && advanced == "" {
+			advanced = prior.AdvConfigRaw
+		}
+		if videoEndpointIdentity(prior.ApiUrl) != videoEndpointIdentity(s.ApiUrl) || strategy != prior.StrategyConfig || advanced != prior.AdvConfigRaw {
+			if err := resetSourceObservations(executor, s.SourceKey); err != nil {
+				return err
+			}
+		} else if prior.Enabled != 1 && s.Enabled == 1 {
+			if err := ResetSourceHealth(executor, s.SourceKey); err != nil {
+				return err
+			}
+		}
+	}
 	// auto_disabled_at 一并清零：用户手动存过一次源，就等于重新宣告"这个源可用"，
 	// 自动停用的时间戳留着会让调度器在冷却到期时误把它当自动停用去恢复。
 	//
@@ -173,12 +198,13 @@ func updateSourceContext(ctx context.Context, executor sqlx.ExtContext, s *model
 	// 条目全部失去归属。要换模式就删掉重建。
 	result, err := sqlx.NamedExecContext(ctx, executor, `UPDATE sources SET name=:name, api_url=:api_url, enabled=:enabled,
 		collect_limit=:collect_limit, collect_hours=:collect_hours,
-		adv_config=CASE WHEN :preserve AND :adv_config='' THEN adv_config ELSE :adv_config END, schedule_config=CASE WHEN :preserve AND :schedule_config='' THEN schedule_config ELSE :schedule_config END, strategy_config=CASE WHEN :preserve AND :strategy_config='' THEN strategy_config ELSE :strategy_config END,
+		adv_config=CASE WHEN :preserve AND :adv_config='' THEN adv_config ELSE :adv_config END, schedule_config=CASE WHEN :preserve AND :schedule_config='' THEN schedule_config ELSE :schedule_config END, strategy_config=CASE WHEN :preserve AND NOT :replace AND :strategy_config='' THEN strategy_config ELSE :strategy_config END,
 		auto_disabled_at=0
 		WHERE source_key=:source_key`, struct {
 		*model.Source
 		Preserve bool `db:"preserve"`
-	}{s, preserve})
+		Replace  bool `db:"replace"`
+	}{s, preserve, s.ReplaceStrategy})
 	if err != nil {
 		return err
 	}
@@ -217,7 +243,7 @@ func AutoDisableSource(key string, at time.Time) (bool, error) {
 func RecoverAutoDisabledSources(before time.Time) ([]string, error) {
 	var keys []string
 	if err := ReadDB().Select(&keys,
-		`SELECT source_key FROM sources WHERE auto_disabled_at<>0 AND auto_disabled_at<=? ORDER BY auto_disabled_at`,
+		`SELECT source_key FROM sources WHERE kind='video' AND enabled=0 AND auto_disabled_at<>0 AND auto_disabled_at<=? ORDER BY auto_disabled_at`,
 		before.Unix()); err != nil {
 		return nil, fmt.Errorf("read auto-disabled sources: %w", err)
 	}
@@ -229,10 +255,18 @@ func RecoverAutoDisabledSources(before time.Time) ([]string, error) {
 		return nil, fmt.Errorf("begin auto-disable recovery: %w", err)
 	}
 	defer tx.Rollback()
+	recovered := keys[:0]
 	for _, key := range keys {
-		if _, err := tx.Exec(`UPDATE sources SET enabled=1, auto_disabled_at=0 WHERE source_key=?`, key); err != nil {
+		result, err := tx.Exec(`UPDATE sources SET enabled=1, auto_disabled_at=0 WHERE source_key=? AND enabled=0 AND auto_disabled_at<>0 AND auto_disabled_at<=?`, key, before.Unix())
+		if err != nil {
 			return nil, fmt.Errorf("recover source %s: %w", key, err)
 		}
+		if n, err := result.RowsAffected(); err != nil {
+			return nil, err
+		} else if n == 0 {
+			continue
+		}
+		recovered = append(recovered, key)
 		if err := ResetSourceHealth(tx, key); err != nil {
 			return nil, err
 		}
@@ -240,10 +274,10 @@ func RecoverAutoDisabledSources(before time.Time) ([]string, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit auto-disable recovery: %w", err)
 	}
-	return keys, nil
+	return recovered, nil
 }
 
-// SetSourceStrategyConfig 只写 strategy_config 一列。
+// SetSourceStrategyConfig 单独更新策略，改变策略时同时重置观测和增量水位。
 // 采集源的三个 JSON 配置列各有各的 owner：改名称/接口地址走 UpdateSource，
 // 定时计划走调度入口，策略（含扩展包适配）必须只动这一列，否则一次改名就会抹掉配置。
 // 传空串表示清除声明式策略，回到内置 standard_cms。
@@ -270,27 +304,26 @@ func SetSourceStrategyConfigContext(ctx context.Context, key, strategyConfig str
 	if err := model.ValidateSourceKey(key); err != nil {
 		return err
 	}
-	res, err := instance.ExecContext(ctx, `UPDATE sources SET strategy_config=? WHERE source_key=?`, strategyConfig, key)
+	tx, err := instance.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	// UPDATE 命中 0 行不报错，所以这里自己判定：前端报的是"这个源已改用某适配"，
-	// 源不存在时不能让它静默成功。
-	n, err := res.RowsAffected()
-	if err != nil {
+	defer tx.Rollback()
+	var prior string
+	if err := tx.GetContext(ctx, &prior, `SELECT COALESCE(strategy_config,'') FROM sources WHERE source_key=? AND kind='video'`, key); err != nil {
 		return err
 	}
-	if n == 0 {
-		return sql.ErrNoRows
+	if prior != strategyConfig {
+		if _, err := tx.ExecContext(ctx, `UPDATE sources SET strategy_config=? WHERE source_key=?`, strategyConfig, key); err != nil {
+			return err
+		}
+		if err := resetSourceObservations(tx, key); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
-// migrateSourceAutoDisable 给 sources 补 auto_disabled_at 列。
-//
-// 自动停用需要一个能和「用户手动关闭」区分开的记号：只有机器做掉的停用才允许冷却
-// 到期后自动放回采集池，手动关掉的源不该被程序擅自打开。列存 Unix 秒而不是
-// DATETIME，是因为 modernc 把 DATETIME 读回成 RFC3339 字符串，Go 侧比时间还得再解析。
 func migrateSourceAutoDisable(tx *sqlx.Tx) error {
 	return addColumnIfMissing(tx, "sources", "auto_disabled_at", "INTEGER NOT NULL DEFAULT 0")
 }

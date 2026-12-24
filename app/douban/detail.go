@@ -70,12 +70,8 @@ func parseSubjectAbstract(subjectID, body string) (*DoubanInfo, error) {
 	}, nil
 }
 
-// fetchDetailByAbstract 在详情页被反爬拦截时改走 JSON 接口。
+// fetchDetailByAbstractContext 在详情页被反爬拦截时改走 JSON 接口。
 // JSON 接口也会触发反爬，必须与网页共享静默期；只有闸门允许时才尝试兜底。
-func fetchDetailByAbstract(subjectID string) (*DoubanInfo, error) {
-	return fetchDetailByAbstractContext(context.Background(), subjectID)
-}
-
 func fetchDetailByAbstractContext(ctx context.Context, subjectID string) (*DoubanInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

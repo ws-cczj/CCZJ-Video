@@ -2,7 +2,7 @@ import { SegmentDiskCache } from '../tsCacheDisk'
 import { MAX_CACHED_BYTES } from './constants'
 import { segmentCacheKey } from './segment-key'
 import { cache, episodeIndex, prefetchState, session } from './store'
-import type { DiskCacheInfo } from '../tsCacheDisk'
+import type { DiskCacheInfo, DiskPlaylist, DiskPlaylistKey } from '../tsCacheDisk'
 
 const MAX_DISK_BYTES = 256 * 1024 * 1024
 const DISK_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -134,25 +134,67 @@ export function cancelDiskCommit(): void {
   diskCache.setMaintenancePaused(playing)
 }
 
+let playlistGeneration = 0
+let playlistInvalidations = 0
+
+export function cacheWriteGuard(): () => boolean {
+  const epoch = generation, playlistEpoch = playlistGeneration
+  return () => epoch === generation && playlistEpoch === playlistGeneration
+}
+
+async function readWithinDiskBudget<T>(read: Promise<T | null>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      read,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), DISK_READ_TIMEOUT_MS) }),
+    ])
+  } catch { return null }
+  finally { if (timer !== undefined) clearTimeout(timer) }
+}
+
+export async function diskLoadPlaylist(key: DiskPlaylistKey): Promise<DiskPlaylist | null> {
+  if (playlistInvalidations) return null
+  const current = cacheWriteGuard()
+  const entry = await readWithinDiskBudget(diskCache.loadPlaylist(key))
+  return current() && !playlistInvalidations ? entry : null
+}
+
+export function diskSavePlaylist(key: DiskPlaylistKey, entry: Omit<DiskPlaylist, 'expiresAt'>, current: () => boolean): void {
+  if (!playlistInvalidations && current()) {
+    void diskCache.savePlaylist(key, entry, () => !playlistInvalidations && current()).catch(() => {})
+  }
+}
+
+export async function invalidatePlaylistDisk(remove: () => Promise<unknown>): Promise<void> {
+  playlistGeneration++
+  playlistInvalidations++
+  try { await remove() }
+  finally { playlistInvalidations-- }
+}
+
+export function invalidateDiskCache(remove: () => Promise<unknown>): Promise<void> {
+  cancelDiskCommit()
+  return invalidatePlaylistDisk(remove)
+}
+
+export async function diskHasSegment(url: string): Promise<boolean> {
+  const current = cacheWriteGuard()
+  return await readWithinDiskBudget(diskCache.hasSegment(segmentCacheKey(url))) === true && current()
+}
+
 /** A miss reads only the requested binary; late session results are discarded. */
 export async function diskLoad(url: string, range?: string | null): Promise<ArrayBuffer | null> {
   const epoch = generation
   const sessionGeneration = prefetchState.cacheSession
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    const key = segmentCacheKey(url, range)
-    const data = await Promise.race([
-      diskCache.loadSegment(key),
-      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), DISK_READ_TIMEOUT_MS) }),
-    ])
-    if (epoch !== generation || sessionGeneration !== prefetchState.cacheSession) return null
-    if (data) {
-      touches.delete(key); touches.set(key, Date.now())
-      while (touches.size > 2048) touches.delete(touches.keys().next().value!)
-    }
-    return data
-  } catch { return null }
-  finally { if (timer !== undefined) clearTimeout(timer) }
+  const key = segmentCacheKey(url, range)
+  const data = await readWithinDiskBudget(diskCache.loadSegment(key))
+  if (epoch !== generation || sessionGeneration !== prefetchState.cacheSession) return null
+  if (data) {
+    touches.delete(key); touches.set(key, Date.now())
+    while (touches.size > 2048) touches.delete(touches.keys().next().value!)
+  }
+  return data
 }
 
 /** Explicit corruption/user invalidation remains immediate. */
@@ -166,8 +208,7 @@ export async function diskPrune(): Promise<void> {
   try { await diskCache.prune() } catch { /* Optional cache. */ }
 }
 export async function diskClear(): Promise<void> {
-  cancelDiskCommit()
-  try { await diskCache.clear() } catch { /* Optional cache. */ }
+  try { await invalidateDiskCache(() => diskCache.clear()) } catch { /* Optional cache. */ }
 }
 export async function diskCacheInfo(): Promise<DiskCacheInfo> { return diskCache.info() }
 export async function diskCachePrune(maxBytes: number): Promise<number> {

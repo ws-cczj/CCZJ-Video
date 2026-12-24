@@ -11,7 +11,8 @@ import { checkpointPausedTransport, type BlockedSegment } from '../../utils/ts-c
 import { byteRangeOf } from '../../utils/ts-cache/segment-key'
 import { cacheHas } from '../../utils/ts-cache/memory-cache'
 import { confirmSegmentDecoded, rejectSegmentContent, transferFailure, transferSucceededSince } from '../../utils/ts-cache/transfer'
-import { clearM3u8TextCache } from '../../utils/ts-cache/m3u8'
+import { invalidateMediaPlaylists, playlistScope } from '../../utils/ts-cache/m3u8'
+import { session as segmentSession } from '../../utils/ts-cache/store'
 import type { LevelLoadedData, ManifestParsedData } from 'hls.js'
 
 type Lease = ReturnType<ReturnType<typeof createPlaybackSession>['capture']>
@@ -27,6 +28,7 @@ export function createPlaybackSource(deps: {
   recovered?: () => void
   resume?: () => void
   unrecoverable: () => void
+  progress?: () => void
   bufferChanged: () => void
   startup?: (event: string, detail: Record<string, unknown>) => void
   networkPolicy?: (detail: Record<string, unknown>) => void
@@ -95,6 +97,23 @@ export function createPlaybackSource(deps: {
         if (!TsCache.hasPlaybackGap()) super.poll(currentTime, lastCurrentTime)
       }
     } : undefined
+    let firstManifest = true, firstFragment = true
+    let playlistSamples = 0
+    const episode = segmentSession.episodes[segmentSession.currentEpIdx]
+    const scope = episode?.ep_url === url ? playlistScope(segmentSession.currentEpKey, playbackURL) : undefined
+    let restoredPlaylist = false
+    let bypassDiskPlaylists = false
+    class PlaybackLoader extends TsCache.TsCacheLoader {
+      constructor(config: ConstructorParameters<typeof TsCache.TsCacheLoader>[0]) {
+        super(config, 'playback', details => {
+          if (!lease.current()) return
+          if (details.code === 'disk_hit') restoredPlaylist = true
+          if (!firstFragment || playlistSamples >= 8) return
+          playlistSamples++
+          deps.startup?.('player_playlist_request', details)
+        }, scope, () => bypassDiskPlaylists, lease.guard(() => deps.progress?.()))
+      }
+    }
     const forward = adaptiveForwardBuffer()
     const hls = engine.create(video, {
       autoStartLoad: !suspended, startPosition,
@@ -107,10 +126,8 @@ export function createPlaybackSource(deps: {
         timeoutRetry: { maxNumRetry: 0, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
         errorRetry: { maxNumRetry: 0, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
       } } } : {}),
-      loader: TsCache.TsCacheLoader,
+      loader: PlaybackLoader,
     }, Hls)
-
-    let firstManifest = true, firstFragment = true
     let policySignature = ''
     let networkRecoveries = 0, mediaRecoveries = 0, recoveryPending = false, exhausted = false
     let managedFragment = false
@@ -159,7 +176,7 @@ export function createPlaybackSource(deps: {
       try { hls.startLoad(video.currentTime) } catch { exhausted = true; deps.error('load_failed'); return }
       networkTimer = setTimeout(lease.guard(() => {
         networkTimer = null
-        if (!recoveryPending || video.paused || video.ended) return
+        if (!canRecoverNetwork()) return
         if (navigator.onLine === false) { exhausted = true; hls.stopLoad(); deps.error('timeout'); return }
         recoverNetwork()
       }), 8000)
@@ -167,7 +184,8 @@ export function createPlaybackSource(deps: {
     const online = () => { if (recoveryPending && !exhausted) recoverNetwork() }
     resumeRecovery = () => {if(!recoveryPending)return false;if(!exhausted)recoverNetwork();return true}
     const pause = () => {
-      cancelNetworkTimeout()
+      // An unstarted element is paused even while its first segment is pending.
+      if (video.readyState >= 2 || video.ended) cancelNetworkTimeout()
       if (video.readyState >= 2 && !video.ended && !video.seeking && lease.current()) {
         checkpointPausedTransport(transportOwner)
       }
@@ -218,6 +236,7 @@ export function createPlaybackSource(deps: {
     // A second fixed-duration downswitch rule would conflict with its samples.
     video.addEventListener('playing', finishRecovery, {signal:lease.signal})
     if (Hls.Events.FRAG_BUFFERED) hls.on(Hls.Events.FRAG_BUFFERED, lease.guard((_event: unknown, data: any) => {
+      deps.progress?.()
       if (data?.frag?.decryptdata?.key) loadedKey = { uri: data.frag.decryptdata.uri, method: data.frag.decryptdata.method }
       if (data?.frag?.url) confirmSegmentDecoded(data.frag.url, byteRangeOf({ rangeStart: data.frag.byteRangeStartOffset, rangeEnd: data.frag.byteRangeEndOffset }))
       deps.bufferChanged(); applyNetworkPolicy()
@@ -227,7 +246,7 @@ export function createPlaybackSource(deps: {
       if (!firstFragment || data.frag.type !== 'main' || typeof data.frag.sn !== 'number') return
       firstFragment = false
       const stats = data.frag.stats as typeof data.frag.stats & { segmentSource?: string }
-      deps.startup?.('player_first_fragment_loaded', { source: stats.segmentSource ?? 'unknown', start_seconds: data.frag.start })
+      deps.startup?.('player_first_fragment_loaded', { source: stats.segmentSource ?? 'unknown', code: stats.segmentSource ?? 'unknown', start_seconds: data.frag.start })
     }))
     if (Hls.Events.LEVEL_SWITCHED) hls.on(Hls.Events.LEVEL_SWITCHED, lease.guard(applyNetworkPolicy))
     const publishTimeline = () => {
@@ -243,6 +262,7 @@ export function createPlaybackSource(deps: {
     hls.on(Hls.Events.MANIFEST_PARSED, lease.guard((_event: unknown, data: ManifestParsedData) => {
       if (firstManifest) {
         firstManifest = false
+        deps.progress?.()
         deps.startup?.('player_manifest_parsed', { start_seconds: startPosition })
       }
       streams = data.levels.filter(level => level.bitrate > 0).map(level => ({
@@ -254,6 +274,7 @@ export function createPlaybackSource(deps: {
       deps.streams(streams)
     }))
     hls.on(Hls.Events.LEVEL_LOADED, lease.guard((_event: unknown, data: LevelLoadedData) => {
+      if (!fragments.length && data.details.fragments.length) deps.startup?.('player_level_loaded', { fragments: data.details.fragments.length })
       fragments = data.details.fragments
       TsCache.setTargetDuration(data.details.targetduration || 6)
       if (!streams.length && fragments[0]) {
@@ -311,12 +332,16 @@ export function createPlaybackSource(deps: {
     hls.on(Hls.Events.ERROR, lease.guard((_event: unknown, data: any) => {
       if(suspended)return
       const status = Number(data.response?.code ?? data.networkDetails?.status)
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && (status === 401 || status === 403)) {
+      const staleDiskPlaylist = restoredPlaylist && (status === 404 || status === 410 ||
+        data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR || data.details === Hls.ErrorDetails.LEVEL_PARSING_ERROR)
+      if (staleDiskPlaylist || (data.type === Hls.ErrorTypes.NETWORK_ERROR && (status === 401 || status === 403))) {
         const now = performance.now()
         if (now - authRefreshAt > 60_000) authRefreshes = 0
         if (authRefreshes < 2 && now - authRefreshAt > 5_000) {
           authRefreshes++; authRefreshAt = now
-          clearM3u8TextCache()
+          bypassDiskPlaylists = true
+          restoredPlaylist = false
+          invalidateMediaPlaylists(scope)
           cancelNetworkTimeout()
           recoveryPending = true; exhausted = false
           deps.recovering?.('playlist_refresh')

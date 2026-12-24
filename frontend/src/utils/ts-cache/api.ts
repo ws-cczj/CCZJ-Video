@@ -6,7 +6,7 @@
  * memory-cache / prefetch / network / telemetry / m3u8 / disk-cache 各自的文件里。
  */
 import { addAdDomain, getAdDomains } from './ad-filter'
-import { diskCache, diskCacheInfo, diskCachePrune, diskClear, diskWriteStats, queueRecentSegments, cancelDiskCommit } from './disk-cache'
+import { diskCache, diskCacheInfo, diskCachePrune, diskClear, diskWriteStats, queueRecentSegments, cancelDiskCommit, invalidateDiskCache } from './disk-cache'
 import { cacheClear, cacheHas, evict } from './memory-cache'
 import { clearM3u8TextCache, fetchAndParseM3u8, getM3u8FromCache, setM3u8Cache } from './m3u8'
 import {
@@ -271,7 +271,7 @@ export function clear(): void {
 // 后台每写一次库就把播放器重置一遍，代价比留下几片旧片段大得多。
 
 async function dropCacheByPrefixes(prefixes: string[]): Promise<void> {
-  cancelDiskCommit()
+  clearM3u8TextCache()
   for (const entry of Array.from(cache.lruCache.values())) {
     if (entry.episodeKey && prefixes.some((p) => entry.episodeKey.startsWith(p))) evict(entry)
   }
@@ -287,7 +287,7 @@ async function dropCacheByPrefixes(prefixes: string[]): Promise<void> {
   // 重新填回刚清空的缓存。
   if (session.currentEpKey && prefixes.some((p) => session.currentEpKey.startsWith(p))) beginCacheSession()
   try {
-    await diskCache.dropByEpisodePrefixes(prefixes)
+    await invalidateDiskCache(() => diskCache.dropByEpisodePrefixes(prefixes))
   } catch { /* IndexedDB 打不开：内存侧已经失效，落盘副本最坏等到 TTL 自己走 */ }
   fireListeners()
 }
@@ -306,7 +306,6 @@ export function dropSourceCache(sourceKey: string): Promise<void> {
 
 /** 用户显式清除：所有片段缓存与 m3u8 文本缓存一起丢掉，当前会话的剧集清单保留。 */
 export async function dropAllSegmentCache(): Promise<void> {
-  cancelDiskCommit()
   beginCacheSession()
   cacheClear()
   episodeIndex.segmentsByEpisode.clear()
@@ -316,7 +315,7 @@ export async function dropAllSegmentCache(): Promise<void> {
   telemetry.epStats.clear()
   clearM3u8TextCache()
   try {
-    await diskCache.clear()
+    await invalidateDiskCache(() => diskCache.clear())
   } catch { /* 同上 */ }
   fireListeners()
 }

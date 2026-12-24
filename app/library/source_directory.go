@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"cczjVideo/app/apperror"
@@ -20,28 +21,31 @@ import (
 )
 
 type BuiltinSourceRow struct {
-	ID           string                     `json:"id"`
-	SourceKey    string                     `json:"sourceKey"`
-	Name         string                     `json:"name"`
-	Enabled      bool                       `json:"enabled"`
-	Pool         string                     `json:"pool"`
-	Score        int                        `json:"score"`
-	Confidence   string                     `json:"confidence"`
-	CheckedAt    int64                      `json:"checkedAt"`
-	DeepAt       int64                      `json:"deepAt"`
-	State        string                     `json:"state"`
-	Supply       string                     `json:"supply"`
-	Section      string                     `json:"section"`
-	Site         string                     `json:"site"`
-	Origin       string                     `json:"origin"`
-	Project      string                     `json:"project"`
-	Protocol     string                     `json:"protocol"`
-	Revision     string                     `json:"revision"`
-	Family       string                     `json:"family"`
-	Language     string                     `json:"language"`
-	Capabilities []string                   `json:"capabilities"`
-	Operations   []*SourceOperationEvidence `json:"operations"`
-	Reading      *ReadingEvidence           `json:"reading"`
+	SearchRetryAt int64                      `json:"searchRetryAt"`
+	SearchState   string                     `json:"searchState"`
+	CheckRetryAt  int64                      `json:"checkRetryAt"`
+	ID            string                     `json:"id"`
+	SourceKey     string                     `json:"sourceKey"`
+	Name          string                     `json:"name"`
+	Enabled       bool                       `json:"enabled"`
+	Pool          string                     `json:"pool"`
+	Score         int                        `json:"score"`
+	Confidence    string                     `json:"confidence"`
+	CheckedAt     int64                      `json:"checkedAt"`
+	DeepAt        int64                      `json:"deepAt"`
+	State         string                     `json:"state"`
+	Supply        string                     `json:"supply"`
+	Section       string                     `json:"section"`
+	Site          string                     `json:"site"`
+	Origin        string                     `json:"origin"`
+	Project       string                     `json:"project"`
+	Protocol      string                     `json:"protocol"`
+	Revision      string                     `json:"revision"`
+	Family        string                     `json:"family"`
+	Language      string                     `json:"language"`
+	Capabilities  []string                   `json:"capabilities"`
+	Operations    []*SourceOperationEvidence `json:"operations"`
+	Reading       *ReadingEvidence           `json:"reading"`
 }
 type SourceDirectory struct {
 	Kind            string              `json:"kind"`
@@ -166,7 +170,14 @@ func (s *Service) SourceDirectory(ctx context.Context, kind model.SourceKind) (*
 				label = "reserve"
 			}
 		}
-		entry := &BuiltinSourceRow{ID: id, SourceKey: installed.SourceKey, Name: installed.Name, Enabled: installed.Enabled == 1, Pool: label, Score: e.Score, Confidence: e.Confidence, CheckedAt: checkedAt, DeepAt: check.DeepAt, State: state,
+		searchState := ""
+		if strings.HasPrefix(state, "search_") {
+			searchState = state
+		}
+		if check.State != "" && (check.CheckedAt > evidence.health[id].CheckedAt || check.RetryAfter > time.Now().Unix()) {
+			state = check.State
+		}
+		entry := &BuiltinSourceRow{SearchState: searchState, SearchRetryAt: evidence.health[id].RetryAfter, CheckRetryAt: check.RetryAfter, ID: id, SourceKey: installed.SourceKey, Name: installed.Name, Enabled: installed.Enabled == 1, Pool: label, Score: e.Score, Confidence: e.Confidence, CheckedAt: checkedAt, DeepAt: check.DeepAt, State: state,
 			Supply: "custom", Section: "reserve", Site: installed.ApiUrl, Revision: sourceRevision(installed), Language: "unknown", Capabilities: []string{}, Operations: evidence.operations(id), Reading: readingEvidence(chapterCounts[installed.SourceKey], sourceRevision(installed))}
 		if kind == model.SourceKindNovel && !e.Fresh {
 			entry.Score = -1
@@ -243,11 +254,11 @@ func (s *Service) SourceDirectory(ctx context.Context, kind model.SourceKind) (*
 		if entry.State == "invalid_config" || entry.State == "reading_failed" || entry.State == "restricted" || entry.State == "search_cooldown" || entry.State == "search_failed" {
 			entry.Section = "attention"
 		}
-		if evidence.health[id].RetryAfter > time.Now().Unix() {
+		if max(entry.SearchRetryAt, entry.CheckRetryAt) > time.Now().Unix() {
 			entry.Section = "attention"
 		}
 		if kind == model.SourceKindNovel && evidence.health[id].ErrorCode == "SOURCE_GONE" {
-			if err := db.PauseMissingReadingSource(ctx, installed.SourceKey, installed.StrategyConfig); err != nil {
+			if err := db.PauseMissingReadingSource(ctx, installed.SourceKey, installed.StrategyConfig, id); err != nil {
 				return nil, err
 			}
 			entry.Enabled, entry.State, entry.Section = false, "source_unavailable", "attention"

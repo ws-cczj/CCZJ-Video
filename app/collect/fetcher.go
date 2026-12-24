@@ -156,7 +156,7 @@ func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d for %s", e.Stat
 func retryAfter(header string) time.Duration {
 	seconds, err := strconv.Atoi(strings.TrimSpace(header))
 	if err == nil && seconds > 0 {
-		return time.Duration(seconds) * time.Second
+		return time.Duration(min(seconds, 86400)) * time.Second
 	}
 	if when, err := http.ParseTime(header); err == nil {
 		if d := time.Until(when); d > 0 {

@@ -5,8 +5,10 @@ import (
 	"cczjVideo/app/collect"
 	sourceservice "cczjVideo/app/source"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -56,14 +58,11 @@ const (
 	minDoubanIntervalMinutes     = 1
 
 	sourceProbeConcurrency = 4
-	sourceProbeTimeout     = 10 * time.Second
+	sourceProbeTimeout     = 15 * time.Second
 
-	// sourceProbeMinInterval 是同一个源两次探测之间的最小间隔。一次探测等价于
-	// 手动点一次「采集第 1 页」，源站并不希望它被反复戳；5 分钟也和采集调度
-	// 允许的最小间隔同量级，界面上连点不会变成对源站的压力。
-	//
-	// 它同时是界面点阵一个圆点覆盖的时间窗：一个点 = 一次探测机会。
+	// 批量巡检间隔同时定义点阵的时间窗。
 	sourceProbeMinInterval = netpolicy.ProbeInterval
+	sourceRecheckInterval  = 30 * time.Second
 
 	// sourceProbeSlotCount 是探测点阵画多少个点。10 个点铺开最近 50 分钟，
 	// 够回答"这个源是刚坏还是这半小时一直不通"，也还塞得进卡片头部。
@@ -470,12 +469,11 @@ func (a *App) diagnosticsSources(note func(string, ...any)) []DiagSourceRow {
 		if row.LastFetchFailed > 0 || row.LastSaveFailed > 0 {
 			note("采集源 %s 上次有 %d 页取页失败、%d 页入库失败", src.Name, row.LastFetchFailed, row.LastSaveFailed)
 		}
-		// 连败到一定次数就不再像抖动，更像接口已经下线。巡检看的是单页能否应答，
-		// 所以它比采集更早发现"源还在跑但地址已经废了"。
+		// 汇总包含本地故障和网络波动，只陈述已观测到的失败。
 		if row.PatrolHealth.FailStreak >= sourceDeadStreak {
-			note("采集源 %s 接口连续 %d 次巡检失败，可能已失效：%s", src.Name, row.PatrolHealth.FailStreak, row.PatrolHealth.LastError)
+			note("采集源 %s 接口连续 %d 次巡检失败：%s", src.Name, row.PatrolHealth.FailStreak, row.PatrolHealth.LastError)
 		} else if row.CollectHealth.FailStreak >= sourceDeadStreak {
-			note("采集源 %s 连续 %d 次采集失败，可能已失效：%s", src.Name, row.CollectHealth.FailStreak, row.CollectHealth.LastError)
+			note("采集源 %s 连续 %d 次采集失败：%s", src.Name, row.CollectHealth.FailStreak, row.CollectHealth.LastError)
 		}
 		rows = append(rows, row)
 	}
@@ -539,14 +537,13 @@ func (a *App) diagnosticsCollect(note func(string, ...any)) DiagCollect {
 // 结果会落一条巡检样本进 source_health，
 // 所以手动点一次「探测」和页面自动探到的那一次是同一份历史。
 //
-// 每个源最多 sourceProbeMinInterval 探一次：还在冷却里的源直接不发请求，
+// 批量巡检每个源最多 sourceProbeMinInterval 探一次，等待期内
 // 把上一条巡检样本和还需等待的秒数回给界面。
 func (a *App) ProbeSources(ctx context.Context) ([]SourceProbe, error) {
 	return runRequest(a, ctx, "video.ProbeSources", a.probeAllSources)
 }
 
-// ProbeSource 探测单个采集源。与「探测全部」共用同一道闸门、同一份巡检样本，
-// 所以单独点某一个源不会绕过节流，也不会让健康度历史分成两套口径。
+// ProbeSource 允许较早手动复查，仍服从服务端等待期限。
 func (a *App) ProbeSource(ctx context.Context, sourceKey string) (*SourceProbe, error) {
 	ctx = operation.WithFields(ctx, applog.Fields{"source_key": sourceKey})
 	return runRequest(a, ctx, "video.ProbeSource", func(ctx context.Context) (*SourceProbe, error) {
@@ -560,18 +557,8 @@ func (a *App) ProbeSource(ctx context.Context, sourceKey string) (*SourceProbe, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		last, retryAfter, allowed := admitSourceProbe(source.SourceKey, time.Now())
-		if !allowed {
-			operation.Stage(ctx, "probe_cooldown", applog.Fields{"retry_after_seconds": retryAfter, "previous_sample_unix": last.LastSampleUnix})
-			probe := coolingProbe(source, last, retryAfter)
-			return &probe, nil
-		}
-		probe := probeSource(ctx, source)
-		recordPatrolSample(ctx, probe)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return &probe, nil
+		probe, err := a.runSourceProbe(ctx, source, sourceRecheckInterval)
+		return &probe, err
 	})
 }
 
@@ -593,16 +580,9 @@ func (a *App) probeAllSources(ctx context.Context) ([]SourceProbe, error) {
 	}
 	out := make([]SourceProbe, len(enabled))
 	err = parallel.Each(ctx, len(enabled), sourceProbeConcurrency, func(ctx context.Context, i int) error {
-		// Reserve cooldown only when a worker can actually issue the request.
-		last, retryAfter, allowed := admitSourceProbe(enabled[i].SourceKey, time.Now())
-		if !allowed {
-			operation.Stage(ctx, "probe_cooldown", applog.Fields{"source_key": enabled[i].SourceKey, "retry_after_seconds": retryAfter, "previous_sample_unix": last.LastSampleUnix})
-			out[i] = coolingProbe(enabled[i], last, retryAfter)
-			return nil
-		}
-		out[i] = probeSource(ctx, enabled[i])
-		recordPatrolSample(ctx, out[i])
-		return ctx.Err()
+		probe, err := a.runSourceProbe(ctx, enabled[i], sourceProbeMinInterval)
+		out[i] = probe
+		return err
 	})
 	// 取消时 out 里会有没跑完的空探测，把它们当成"不应答"报出去只会让退出日志
 	// 里多出一串假故障。
@@ -610,20 +590,6 @@ func (a *App) probeAllSources(ctx context.Context) ([]SourceProbe, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// recordPatrolSample 把一次真实探测落成巡检样本。记账失败只写日志：
-// 探测结果本身已经拿到，不该因为观测面写不进去让调用方以为探测失败了。
-// 连败到阈值时的自动停用由 handler 那侧统一判定，采集与巡检共用一套阈值。
-//
-// ctx 已取消时一条都不落：关停窗口里没跑完的探测会在 client.Do 上返回
-// "context canceled"，记成失败就等于"开着采集源页退出三次"能把一个正常源判成死源。
-func recordPatrolSample(ctx context.Context, probe SourceProbe) {
-	if ctx.Err() != nil {
-		return
-	}
-	sourceservice.RecordSourceHealthSample(probe.SourceKey, db.SourceHealthKindPatrol, probe.OK,
-		probe.LatencyMS, 0, probe.Error)
 }
 
 // SourceProbeSlot 是探测点阵里的一个时间窗。窗口宽度就是节流间隔，
@@ -640,6 +606,7 @@ type SourceProbeSlot struct {
 // SourceProbeTimeline 是一个源最近 sourceProbeSlotCount 个时间窗的探测记录，
 // 按时间从旧到新排列。
 type SourceProbeTimeline struct {
+	Latest    *SourceProbe      `json:"latest,omitempty"`
 	SourceKey string            `json:"source_key"`
 	SlotSecs  int64             `json:"slot_secs"`
 	Slots     []SourceProbeSlot `json:"slots"`
@@ -658,12 +625,23 @@ func (a *App) SourceProbeTimeline(ctx context.Context) ([]SourceProbeTimeline, e
 		firstBucket := time.Now().Unix()/slotSecs - int64(sourceProbeSlotCount-1)
 		out := make([]SourceProbeTimeline, 0, len(sources))
 		for _, src := range sources {
-			// 取两倍条数：同一格里挤进多条时，后来的旧样本仍要把格子填上。
-			samples, err := db.ListSourceHealthContext(ctx, src.SourceKey, db.SourceHealthKindPatrol, sourceProbeSlotCount*2)
+			// 有界历史同时提供窗口点阵和最近一次成功的时间。
+			samples, err := db.ListSourceHealthContext(ctx, src.SourceKey, db.SourceHealthKindPatrol, 0)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, SourceProbeTimeline{
+			var latest *SourceProbe
+			if len(samples) > 0 {
+				p := patrolResult(src, samples[0])
+				for _, sample := range samples {
+					if sample.OK {
+						p.LastSuccessUnix = sample.TsUnix
+						break
+					}
+				}
+				latest = &p
+			}
+			out = append(out, SourceProbeTimeline{Latest: latest,
 				SourceKey: src.SourceKey,
 				SlotSecs:  slotSecs,
 				Slots:     bucketProbeSamples(samples, firstBucket, slotSecs, sourceProbeSlotCount),
@@ -700,52 +678,118 @@ func bucketProbeSamples(samples []db.SourceHealthSample, firstBucket, slotSecs i
 // Skipped 为真表示这次没发请求（该源还在冷却里），此时 OK/Error/ProbeTimeUnix
 // 沿用上一条巡检样本，RetryAfterSec 告诉界面还要等多久。
 type SourceProbe struct {
-	SourceKey     string `json:"source_key"`
-	Name          string `json:"name"`
-	Enabled       bool   `json:"enabled"`
-	URL           string `json:"url"`
-	OK            bool   `json:"ok"`
-	StatusCode    int    `json:"status_code"`
-	LatencyMS     int64  `json:"latency_ms"`
-	SampleKB      int    `json:"sample_kb"`
-	Error         string `json:"error"`
-	FailureKind   string `json:"failure_kind,omitempty"`
-	Skipped       bool   `json:"skipped"`
-	RetryAfterSec int    `json:"retry_after_sec"`
-	ProbeTimeUnix int64  `json:"probe_time_unix"`
+	SourceKey       string `json:"source_key"`
+	Name            string `json:"name"`
+	Enabled         bool   `json:"enabled"`
+	URL             string `json:"url"`
+	OK              bool   `json:"ok"`
+	StatusCode      int    `json:"status_code"`
+	LatencyMS       int64  `json:"latency_ms"`
+	SampleKB        int    `json:"sample_kb"`
+	Error           string `json:"error"`
+	FailureKind     string `json:"failure_kind,omitempty"`
+	Skipped         bool   `json:"skipped"`
+	RetryAfterSec   int    `json:"retry_after_sec"`
+	ProbeTimeUnix   int64  `json:"probe_time_unix"`
+	LastSuccessUnix int64  `json:"last_success_unix,omitempty"`
+	BatchAt         int64  `json:"batch_at"`
+	ManualAt        int64  `json:"manual_at"`
 }
 
 var (
 	// sourceProbeMu 保护闸门：连点两次「探测」时，两个调用必须看到同一份"已经开始"
 	// 记录，否则都会判定冷却已过、各发一遍请求。
-	sourceProbeMu sync.Mutex
-	// sourceProbeStartedAt 记住本轮探测的开始时刻。它和 source_health 里最后一条
-	// 巡检样本取较后者：前者挡住同一毫秒内的并发，后者让节流跨过重启仍然成立。
+	sourceProbeMu        sync.Mutex
 	sourceProbeStartedAt = map[string]time.Time{}
 )
 
-// admitSourceProbe 判定某源此刻能否发探测请求。允许时顺手登记开始时间，
-// 所以判定与登记是同一把锁里的一次动作。
-func admitSourceProbe(sourceKey string, now time.Time) (db.SourceHealth, int, bool) {
-	sourceProbeMu.Lock()
-	defer sourceProbeMu.Unlock()
+func patrolResult(src *model.Source, last db.SourceHealthSample) SourceProbe {
+	p := coolingProbe(src, db.SourceHealth{LastOK: last.OK, LastError: last.Err, LastSampleUnix: last.TsUnix}, 0)
+	p.FailureKind, p.StatusCode, p.LatencyMS, p.SampleKB = last.FailureKind, last.StatusCode, last.LatencyMS, last.SampleKB
+	p.setDeadlines(last.RetryAt)
+	return p
+}
+func (p *SourceProbe) setDeadlines(server int64) {
+	p.BatchAt = max(server, p.ProbeTimeUnix+int64(sourceProbeMinInterval/time.Second))
+	p.ManualAt = max(server, p.ProbeTimeUnix+int64(sourceRecheckInterval/time.Second))
+}
 
-	var last db.SourceHealth
-	if health, err := db.GetSourceHealth(sourceKey, db.SourceHealthKindPatrol, 1); err == nil {
-		last = health
+// Only live workers own a reservation. Completed patrol samples own the deadline.
+func (a *App) runSourceProbe(ctx context.Context, src *model.Source, interval time.Duration) (SourceProbe, error) {
+	key := src.SourceKey
+	sourceProbeMu.Lock()
+	if _, busy := sourceProbeStartedAt[key]; busy {
+		sourceProbeMu.Unlock()
+		return SourceProbe{SourceKey: key, Enabled: src.Enabled == 1, Skipped: true, RetryAfterSec: 1}, nil
 	}
-	lastProbe := sourceProbeStartedAt[sourceKey]
-	if sample := last.LastSampleUnix; sample > 0 {
-		if at := time.Unix(sample, 0); at.After(lastProbe) {
-			lastProbe = at
+	sourceProbeStartedAt[key] = time.Now()
+	sourceProbeMu.Unlock()
+	defer func() { sourceProbeMu.Lock(); delete(sourceProbeStartedAt, key); sourceProbeMu.Unlock() }()
+	rows, err := db.ListSourceHealthContext(ctx, key, db.SourceHealthKindPatrol, 1)
+	if err != nil {
+		return SourceProbe{}, apperror.Wrap(apperror.Storage, err, "读取巡检记录失败")
+	}
+	if len(rows) > 0 {
+		last := rows[0]
+		p := patrolResult(src, last)
+		now := time.Now()
+		remaining, _ := probeRetryAfter(now, time.Unix(last.TsUnix, 0), interval)
+		remaining = max(remaining, int(last.RetryAt-now.Unix()))
+		if remaining > 0 {
+			operation.Stage(ctx, "probe_cooldown", applog.Fields{"source_key": key, "retry_after_seconds": remaining, "previous_sample_unix": last.TsUnix})
+			p.RetryAfterSec = remaining
+			return p, nil
 		}
 	}
-	retryAfter, allowed := probeRetryAfter(now, lastProbe, sourceProbeMinInterval)
-	if !allowed {
-		return last, retryAfter, false
+	p := probeSource(ctx, src)
+	if err := ctx.Err(); err != nil {
+		return SourceProbe{}, err
 	}
-	sourceProbeStartedAt[sourceKey] = now
-	return last, 0, true
+	p.ProbeTimeUnix = time.Now().Unix()
+	if p.FailureKind == "cancelled" {
+		return SourceProbe{}, context.Canceled
+	}
+	// Local admission did not contact this endpoint and cannot replace its last sample.
+	if p.FailureKind == "limited" && p.StatusCode == 0 {
+		wait := max(1, p.RetryAfterSec)
+		if len(rows) > 0 {
+			p = patrolResult(src, rows[0])
+		} else {
+			p.ProbeTimeUnix = 0
+		}
+		p.Skipped = true
+		p.RetryAfterSec = wait
+		until := time.Now().Unix() + int64(wait)
+		p.ManualAt = max(p.ManualAt, until)
+		p.BatchAt = max(p.BatchAt, until)
+		return p, nil
+	}
+	sample := db.SourceHealthSample{OK: p.OK, LatencyMS: p.LatencyMS, Err: p.Error, TsUnix: p.ProbeTimeUnix, FailureKind: p.FailureKind, StatusCode: p.StatusCode, SampleKB: p.SampleKB}
+	if p.RetryAfterSec > 0 {
+		sample.RetryAt = p.ProbeTimeUnix + int64(p.RetryAfterSec)
+	}
+	disabled, err := db.RecordPatrol(ctx, src, sample, sourceservice.SourceDeadStreak)
+	if errors.Is(err, db.ErrPatrolSuperseded) {
+		operation.Stage(ctx, "probe_superseded", applog.Fields{"source_key": key})
+		return SourceProbe{SourceKey: key, Skipped: true}, nil
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return SourceProbe{}, err
+		}
+		if ctx.Err() != nil {
+			return SourceProbe{}, ctx.Err()
+		}
+		return SourceProbe{}, apperror.Wrap(apperror.Storage, err, "未能保存巡检结果，请稍后重试")
+	} else if disabled {
+		p.Enabled = false
+		if a.sources != nil {
+			a.sources.HealthChanged([]string{key})
+		}
+		applog.Warn("[Source] 目录端点连续返回 404/410，已停用 %s", key)
+	}
+	p.setDeadlines(sample.RetryAt)
+	return p, nil
 }
 
 // probeRetryAfter 是纯判定：lastProbe 为零值表示从没探过，直接放行；
@@ -763,8 +807,7 @@ func probeRetryAfter(now, lastProbe time.Time, minInterval time.Duration) (int, 
 	return seconds, false
 }
 
-// coolingProbe 给冷却中的源拼一条结果：不发请求，所以没有状态码和延迟，
-// 但把上次探到的结果和时间带上，界面上不会出现"刚点过却什么都看不到"。
+// 冷却读取上次完成的观测，不产生新样本。
 func coolingProbe(source *model.Source, last db.SourceHealth, retryAfterSec int) SourceProbe {
 	return SourceProbe{
 		SourceKey:     source.SourceKey,
@@ -788,7 +831,7 @@ func sourceProbeURL(source *model.Source) string {
 }
 
 func probeSource(ctx context.Context, source *model.Source) SourceProbe {
-	ctx = netpolicy.WithProbeCooldown(netpolicy.WithScope(ctx, source.SourceKey))
+	ctx = netpolicy.WithScope(ctx, "patrol:"+source.SourceKey)
 	ctx = operation.WithFields(ctx, applog.Fields{"source_key": source.SourceKey, "capability": "list", "source_config_sha256": applog.Fingerprint([]byte(source.ApiUrl + "\x00" + source.StrategyConfig + "\x00" + source.AdvConfigRaw))})
 	probe := SourceProbe{SourceKey: source.SourceKey, Name: source.Name,
 		Enabled: source.Enabled == 1, ProbeTimeUnix: time.Now().Unix()}
@@ -806,11 +849,28 @@ func probeSource(ctx context.Context, source *model.Source) SourceProbe {
 	result, err := collect.FetchWithStrategy(ctx, strategy, probe.URL)
 	probe.LatencyMS = time.Since(start).Milliseconds()
 	if err != nil {
-		probe.Error = applog.DiagnosticText(apperror.Diagnostic(err).Error(), 2048)
+		public := apperror.Public(err)
+		probe.Error = public.Message
+		probe.RetryAfterSec = min(86400, public.RetryAfterSeconds)
+		var dns *net.DNSError
+		var cert *tls.CertificateVerificationError
 		probe.FailureKind = collect.FetchFailureKind(err)
+		if errors.Is(err, context.DeadlineExceeded) || apperror.Is(err, apperror.Timeout) {
+			probe.FailureKind = "timeout"
+		} else if errors.As(err, &dns) {
+			probe.FailureKind = "dns"
+		} else if errors.As(err, &cert) {
+			probe.FailureKind = "certificate"
+		} else if apperror.Is(err, apperror.RateLimited) {
+			probe.FailureKind = "limited"
+		}
 		var httpErr *collect.HTTPError
 		if errors.As(err, &httpErr) {
 			probe.StatusCode = httpErr.StatusCode
+			if httpErr.StatusCode == 429 || (httpErr.StatusCode == 503 && httpErr.RetryAfter > 0) {
+				probe.FailureKind = "limited"
+			}
+			probe.RetryAfterSec = max(probe.RetryAfterSec, int((min(24*time.Hour, httpErr.RetryAfter)+time.Second-1)/time.Second))
 		}
 		var responseErr *collect.ResponseError
 		if errors.As(err, &responseErr) {

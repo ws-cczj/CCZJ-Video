@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { isAndroidRuntime } from '../api/runtime'
 import { CCZJ } from '../constants/cczj'
 defineOptions({ name: 'Search' })
-import { ref, onMounted, onUnmounted, onActivated, onDeactivated, computed, watch, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, onDeactivated, computed, watch, nextTick } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { GetRecentHistory, GetVideoList, SearchSourceRequest, ImportSourceVideos, normalizeApiError } from '../api/app'
+import { GetRecentHistory, GetVideoList, SearchSourceCatalog, SearchSourceRequest, ImportSourceVideos, normalizeApiError } from '../api/app'
 import { onBackendEvent } from '../api/events'
 import { useSourceStore } from '../stores/source'
 import { useVideoStore } from '../stores/video'
@@ -118,9 +119,13 @@ const loadingRecommend = ref<Set<string>>(new Set())
 const recommendationRequests = createRequestScope()
 const recommendationGeneration = useGeneration()
 let recommendationSource = ''
+let posterReads: AbortController | undefined
+let resumeRecommendations = false
 function cancelRecommendations():void {
+  posterReads?.abort()
   recommendationGeneration.invalidate()
   recommendationRequests.cancel()
+  loadingRecommend.value.clear()
   recommendLoading.value=false
 }
 
@@ -168,7 +173,7 @@ watch(
     clearSourceResults()
     clearSearchResults()
     hasSearched.value = false
-    if (key) {
+    if (key && searchViewActive.value) {
       await loadRecommendations()
     }
   }
@@ -179,6 +184,11 @@ watch(
 // view) or data was refreshed — otherwise keep the cached result list so
 // returning to this tab does not re-hit the remote API and drop scroll state.
 const searchViewActive=useViewActivity(()=>router.currentRoute.value.path==='/search','committed')
+watch([sourceOptions, () => sourceStore.currentSourceKey], ([options, defaultKey]) => {
+  if (!suppressSourceWatch && !options.some(option => option.value === currentSearchSource.value)) {
+    currentSearchSource.value = options.some(option => option.value === defaultKey) ? defaultKey : ''
+  }
+})
 const historyVisible = useViewActivity()
 watch([historyTerms, searchHistory, historyVisible], ([host, , visible], _previous, cleanup) => {
   if (!host || !visible) return
@@ -229,11 +239,23 @@ watch([historyTerms, searchHistory, historyVisible], ([host, , visible], _previo
 }, { flush: 'post' })
 
 const returnRefresh=createSceneSettledTask(()=>searchViewActive.value)
-onActivated(() => {void returnRefresh.schedule(refreshOnReturn)})
+watch(searchViewActive, active => {
+  if (!active) {
+    resumeRecommendations = recommendLoading.value || loadingRecommend.value.size > 0
+    cancelRecommendations()
+  } else if (searchPageWasDeactivated || resumeRecommendations) {
+    void returnRefresh.schedule(refreshOnReturn)
+  }
+})
 async function refreshOnReturn():Promise<void> {
-  if (!searchPageWasDeactivated) return
+  if (!searchPageWasDeactivated && !resumeRecommendations) return
+  resumeRecommendations = false
   searchPageWasDeactivated = false
-  if (sourceSearchInterrupted) { sourceSearchInterrupted = false; await doSourceSearch(sourceSearchPage.value); return }
+  if (sourceSearchInterrupted) {
+    sourceSearchInterrupted = false
+    await retrySourceSearch()
+    return
+  }
   if (!currentSearchSource.value) return
   if (keyword.value.trim() && hasSearched.value) {
     if (list.interrupted || videoStore.refreshTrigger !== lastSearchRefreshTrigger) doSearch()
@@ -251,28 +273,26 @@ onDeactivated(() => {
   finishHistoryManagement()
 })
 
-watch(keyword, (value) => {
-  cancelSourceSearch()
-  if (value.trim()) return
+watch(() => keyword.value.trim(), (value) => {
+  clearSourceResults()
+  if (value) return
   clearSearchResults()
   hasSearched.value = false
-  clearSourceResults()
-  searchProgress.value = { stage: '', message: '', current: 0, total: 0 }
-})
+}, { flush: 'sync' })
 
 // 删除通知：列表本身（videos / localVideos / total）由 useVideoList 按自己的
 // sourceKey 移除，这里只清理本页派生出来的结构。通知跨源也会到，先按当前源过滤。
 function onDeleted(vodId: string, sourceKey: string): void {
   if (sourceKey !== currentSearchSource.value) return
   // 源站搜索结果
-  const si = sourceSearchResults.value.findIndex(v => String(v.vod_id) === vodId)
+  const si = sourceSearchBatch.value.findIndex(v => String(v.vod_id) === vodId)
   if (si >= 0) {
-    sourceSearchResults.value.splice(si, 1)
-    sourceSearchTotal.value = Math.max(0, sourceSearchTotal.value - 1)
+    sourceSearchBatch.value = sourceSearchBatch.value.filter((_, index) => index !== si)
     const selected = new Set(selectedSourceVodIds.value)
     selected.delete(vodId)
     selectedSourceVodIds.value = selected
   }
+  if (sourceSearchLimited.value && searchViewActive.value) void loadSourceCatalogPage(true)
   // 推荐分组
   for (const g of recommendGroups.value) {
     const gi = g.items.findIndex(i => String(i.vod_id) === vodId)
@@ -283,6 +303,8 @@ function onDeleted(vodId: string, sourceKey: string): void {
 async function loadRecommendations(): Promise<void> {
   const sourceKey=currentSearchSource.value
   if (!sourceKey) return
+  if (!searchViewActive.value) { resumeRecommendations = true; return }
+  resumeRecommendations = false
   cancelRecommendations()
   const generation=recommendationGeneration.begin()
   // Revalidate in place, like Home. Replacing the list with a spinner destroys
@@ -336,12 +358,12 @@ async function loadRecommendations(): Promise<void> {
       }
       // 把历史记录转换为推荐项（优先用缓存补齐名称/封面）
       const historyItems: RecommendItem[] = dedupedHistory
-        .map((h, i) => {
+        .map(h => {
           const cached = posterCache.get(h.source_key, h.vod_id)
           return {
             vod_id: h.vod_id,
             vod_name: h.vod_name || cached?.vod_name,
-            vod_pic: cached?.vod_pic,
+            vod_pic: h.vod_pic || cached?.vod_pic,
             source_key: h.source_key,
             isHistory: true,
             history: h,
@@ -381,7 +403,7 @@ async function loadRecommendations(): Promise<void> {
     recommendGroups.value = groups
 
     // 异步补充历史项的名称/封面（如果缺失）
-    hydrateHistoryRecommendations()
+    void hydrateHistoryRecommendations(generation)
   } catch {
     // 忽略
   } finally {
@@ -392,7 +414,7 @@ async function loadRecommendations(): Promise<void> {
 /**
  * 异步补充历史推荐项缺失的名称/封面（通过 GetVideoDetail + 缓存）
  */
-async function hydrateHistoryRecommendations(): Promise<void> {
+async function hydrateHistoryRecommendations(generation: number): Promise<void> {
   const toLoad: RecommendItem[] = []
   for (const g of recommendGroups.value) {
     for (const item of g.items) {
@@ -405,20 +427,20 @@ async function hydrateHistoryRecommendations(): Promise<void> {
   }
   if (toLoad.length === 0) return
 
-  // ⭐ 并行加载所有缺失项，加快补充速度
+  const owner = posterReads = new AbortController()
   await Promise.all(toLoad.map(async (item) => {
     const key = `${item.source_key}:${item.vod_id}`
     loadingRecommend.value.add(key)
     try {
-      const entry = await posterCache.ensureLoaded(item.source_key, item.vod_id)
-      if (entry) {
-        if (entry.vod_name) item.vod_name = entry.vod_name
-        if (entry.vod_pic) item.vod_pic = entry.vod_pic
+      const entry = await posterCache.ensureLoaded(item.source_key, item.vod_id, item, owner.signal)
+      if (entry && recommendationGeneration.isCurrent(generation)) {
+        if (!item.vod_name && entry.vod_name) item.vod_name = entry.vod_name
+        if (!item.vod_pic && entry.vod_pic) item.vod_pic = entry.vod_pic
       }
     } catch {
       // 忽略
     } finally {
-      loadingRecommend.value.delete(key)
+      if (recommendationGeneration.isCurrent(generation)) loadingRecommend.value.delete(key)
     }
   }))
 }
@@ -443,12 +465,8 @@ function isPicLoading(item: RecommendItem): boolean {
   return loadingRecommend.value.has(key)
 }
 
-const PAGE_SIZE = 50
-
 const searchCurrentPage = ref(1)
-const searchTotalPages = computed(() =>
-  list.total > 0 ? Math.ceil(list.total / PAGE_SIZE) : 1
-)
+const searchTotalPages = computed(() => list.searchPageCount)
 const searchPageRange = computed(() => {
   const total = searchTotalPages.value
   const cur = searchCurrentPage.value
@@ -551,15 +569,26 @@ function removeHistoryItem(kw: string): void {
 // ========= 源站搜索（当站内无结果时，直接调用源站 API） =========
 // 结果不入库，仅展示；用户可勾选视频后一键入库
 const sourceSearching = ref(false)
-const sourceSearchResults = ref<Video[]>([])
-const sourceSearchTotal = ref(0)
+const sourceSearchBatch = ref<Video[]>([])
+const sourceCatalogPage = ref<Video[]>([])
+const sourceCatalogTotal = ref(0)
 const sourceSearchLimited = ref(false)
 const sourceSearchFiltered = ref(0)
-const sourceSearchUnclassified = ref(0)
-const sourceSearchError = ref('')
+const sourceSearchError = ref(false)
 const sourceSearchPage = ref(1)
-const sourceSearchPageCount = ref(1)
-const sourceSearchPageSize = ref(50)
+const sourceRemotePageCount = ref(1)
+const SOURCE_PAGE_SIZE = 20
+const sourceRemotePageSize = ref(SOURCE_PAGE_SIZE)
+const sourceResultsHeader = ref<HTMLDivElement>()
+const sourceSearchTotal = computed(() => sourceSearchBatch.value.length + sourceCatalogTotal.value)
+const sourceSearchPageCount = computed(() => sourceSearchLimited.value
+  ? Math.max(1, Math.ceil(sourceSearchTotal.value / SOURCE_PAGE_SIZE))
+  : sourceRemotePageCount.value)
+const sourceSearchResults = computed(() => {
+  if (!sourceSearchLimited.value) return sourceSearchBatch.value
+  const offset = (sourceSearchPage.value - 1) * SOURCE_PAGE_SIZE
+  return [...sourceSearchBatch.value.slice(offset, offset + SOURCE_PAGE_SIZE), ...sourceCatalogPage.value]
+})
 const hasSourceSearched = ref(false)
 
 // 用户挑选的源站视频（vod_id 集合）
@@ -573,26 +602,37 @@ const importMessage = ref<{ type: 'success' | 'error' | ''; text: string }>({ ty
 let importMessageTimer: ReturnType<typeof setTimeout> | null = null
 
 // 搜索进度状态
-const searchProgress = ref({ stage: '', message: '', current: 0, total: 0 })
+const progressLabels = {
+  preparing: 'search.preparingSourceSearch',
+  fetching_list: 'search.fetchingList',
+  matching_titles: 'search.matchingTitles',
+  fetching_details: 'search.fetchingDetails',
+  filtering_results: 'search.filteringResults',
+  checking_catalog: 'search.checkingCatalog',
+  searching_catalog: 'search.searchingCatalog',
+} as const
+type SearchStage = keyof typeof progressLabels
+const searchProgress = ref<{ stage: SearchStage; current: number; total: number }>({ stage: 'preparing', current: 0, total: 0 })
 let searchProgressListener: (() => void) | null = null
 let sourceSearchGeneration = 0
 let sourceSearchRequest: ReturnType<typeof SearchSourceRequest> | null = null
+let sourceCatalogRequest: ReturnType<typeof SearchSourceCatalog> | null = null
 let sourceSearchRequestId = '', sourceSearchInterrupted = false
 
 function cancelSourceSearch(): void {
   sourceSearchGeneration++; sourceSearchRequestId = ''
   void sourceSearchRequest?.cancel(); sourceSearchRequest = null
+  void sourceCatalogRequest?.cancel(); sourceCatalogRequest = null
   sourceSearching.value = false
 }
 
 onMounted(() => {
-  searchProgressListener = onBackendEvent<any>('search:progress', (data) => {
-    if (!sourceSearchRequestId || data?.requestId !== sourceSearchRequestId) return
+  searchProgressListener = onBackendEvent('search:progress', (data) => {
+    if (!sourceSearchRequestId || data?.requestId !== sourceSearchRequestId || !data.stage || !Object.hasOwn(progressLabels, data.stage)) return
     searchProgress.value = {
-      stage: data.stage || '',
-      message: data.message || '',
-      current: data.current || 0,
-      total: data.total || 0,
+      stage: data.stage as SearchStage,
+      current: data.current ?? 0,
+      total: data.total ?? 0,
     }
   })
 })
@@ -626,7 +666,7 @@ const sourceSearchPageRange = computed(() => {
 })
 
 // 当前页是否全选
-const selectableSourceResults = computed(() => sourceSearchResults.value.filter(v => !importedSourceVodIds.value.has(String(v.vod_id ?? ''))))
+const selectableSourceResults = computed(() => sourceSearchResults.value.filter(v => !v.in_catalog && !isVideoImported(v.vod_id)))
 const isAllCurrentPageSelected = computed(() => {
   return selectableSourceResults.value.length > 0 && selectableSourceResults.value.every(v => selectedSourceVodIds.value.has(String(v.vod_id ?? '')))
 })
@@ -641,59 +681,108 @@ async function doSourceSearch(page: number = 1): Promise<void> {
   sourceSearchRequestId = requestId
   clearSearchResults()
   sourceSearching.value = true
-  sourceSearchError.value = ''
+  sourceSearchError.value = false
   sourceSearchLimited.value = false
   sourceSearchFiltered.value = 0
-  sourceSearchUnclassified.value = 0
-  sourceSearchTotal.value = 0
-  sourceSearchPageCount.value = 1
+  sourceRemotePageCount.value = 1
   hasSourceSearched.value = true
   // 切换到新搜索或新页时清空当前结果
-  sourceSearchResults.value = []
+  sourceSearchBatch.value = []
+  sourceCatalogPage.value = []
+  sourceCatalogTotal.value = 0
   selectedSourceVodIds.value = new Set()
+  importedSourceVodIds.value = new Set()
   sourceSearchPage.value = page
   importMessage.value = { type: '', text: '' }
-  searchProgress.value = { stage: '', message: '', current: 0, total: 0 }
+  searchProgress.value = { stage: 'preparing', current: 0, total: 0 }
   try {
-    const request = SearchSourceRequest(sourceKey, kw, page, sourceSearchPageSize.value, requestId)
+    const pageSize = page === 1 ? SOURCE_PAGE_SIZE : sourceRemotePageSize.value
+    const request = SearchSourceRequest(sourceKey, kw, page, pageSize, requestId)
     sourceSearchRequest = request
     const resp = (await request) as any
     if (generation !== sourceSearchGeneration || keyword.value.trim() !== kw || currentSearchSource.value !== sourceKey) return
     sourceSearchLimited.value = resp?.limited === true
     sourceSearchFiltered.value = resp?.filtered_count ?? 0
-    sourceSearchUnclassified.value = resp?.unclassified_count ?? 0
-    // 仅更新分页元数据
-    sourceSearchTotal.value = resp?.total || sourceSearchResults.value.length
-    const pc = resp?.page_count || 0
-    if (pc > 0) {
-      sourceSearchPageCount.value = pc
-    } else if (sourceSearchTotal.value > 0) {
-      sourceSearchPageCount.value = Math.ceil(sourceSearchTotal.value / sourceSearchPageSize.value)
-    } else {
-      sourceSearchPageCount.value = 1
-    }
+    sourceRemotePageCount.value = Math.max(1, resp?.page_count ?? 0)
+    if (resp?.page_size > 0) sourceRemotePageSize.value = resp.page_size
     if (Array.isArray(resp?.videos)) {
       const remoteVideos = resp.videos as Video[]
-      sourceSearchResults.value = remoteVideos
+      sourceSearchBatch.value = remoteVideos
       // 后端已按本地目录标注 in_catalog，回填后跨会话也能显示"已入库"
       markImported(remoteVideos.filter(v => v.in_catalog).map(v => String(v.vod_id ?? '')).filter(Boolean))
     }
   } catch (e) {
     if (generation === sourceSearchGeneration && normalizeApiError(e).code !== 'CANCELLED') {
-      sourceSearchError.value = normalizeApiError(e).message
+      sourceSearchError.value = true
     }
   } finally {
     if (generation === sourceSearchGeneration) {
       sourceSearchRequest = null; sourceSearchRequestId = ''
+      if (!sourceSearchLimited.value) sourceSearching.value = false
+    }
+  }
+  if (generation === sourceSearchGeneration && sourceSearchLimited.value) await loadSourceCatalogPage(true)
+}
+
+async function loadSourceCatalogPage(refreshCount = false): Promise<void> {
+  const sourceKey = currentSearchSource.value
+  const kw = keyword.value.trim()
+  const generation = sourceSearchGeneration
+  if (!sourceKey || !kw || !sourceSearchLimited.value) return
+  void sourceCatalogRequest?.cancel()
+  sourceCatalogRequest = null
+  sourceCatalogPage.value = []
+  sourceSearchError.value = false
+  const start = (sourceSearchPage.value - 1) * SOURCE_PAGE_SIZE
+  const candidateCount = sourceSearchBatch.value.length
+  const offset = Math.max(0, start - candidateCount)
+  const localSize = SOURCE_PAGE_SIZE - Math.min(SOURCE_PAGE_SIZE, Math.max(0, candidateCount - start))
+  if (!refreshCount && (localSize === 0 || offset >= sourceCatalogTotal.value)) {
+    sourceSearching.value = false
+    return
+  }
+  const excluded = sourceSearchBatch.value.map(video => String(video.vod_id ?? '')).filter(Boolean)
+  sourceSearching.value = true
+  searchProgress.value = { stage: 'searching_catalog', current: 0, total: 0 }
+  const request = SearchSourceCatalog(sourceKey, kw, excluded, offset, localSize)
+  sourceCatalogRequest = request
+  try {
+    const response = await request
+    if (sourceCatalogRequest !== request || generation !== sourceSearchGeneration) return
+    sourceCatalogTotal.value = response?.total ?? 0
+    if (sourceSearchPage.value > sourceSearchPageCount.value) {
+      sourceSearchPage.value = sourceSearchPageCount.value
+      selectedSourceVodIds.value = new Set()
+      await loadSourceCatalogPage()
+      return
+    }
+    sourceCatalogPage.value = Array.isArray(response?.videos) ? response.videos as Video[] : []
+  } catch (error) {
+    if (sourceCatalogRequest === request && normalizeApiError(error).code !== 'CANCELLED') sourceSearchError.value = true
+  } finally {
+    if (sourceCatalogRequest === request) {
+      sourceCatalogRequest = null
       sourceSearching.value = false
-      searchProgress.value = { stage: '', message: '', current: 0, total: 0 }
     }
   }
 }
 
-function goSourceSearchPage(p: number): void {
-  if (p < 1 || p > sourceSearchPageCount.value || p === sourceSearchPage.value) return
-  doSourceSearch(p)
+function retrySourceSearch(): Promise<void> {
+  return sourceSearchLimited.value ? loadSourceCatalogPage(true) : doSourceSearch(sourceSearchPage.value)
+}
+
+async function goSourceSearchPage(p: number): Promise<void> {
+  if (importing.value || p < 1 || p > sourceSearchPageCount.value || p === sourceSearchPage.value) return
+  if (sourceSearchLimited.value) {
+    sourceSearchPage.value = p
+    selectedSourceVodIds.value = new Set()
+    importMessage.value = { type: '', text: '' }
+    await loadSourceCatalogPage()
+  } else {
+    await doSourceSearch(p)
+  }
+  await nextTick()
+  if (searchViewActive.value) sourceResultsHeader.value?.scrollIntoView({ block: 'nearest' })
 }
 
 function toggleSelectVideo(vodId: string | number | undefined): void {
@@ -710,7 +799,8 @@ function isVideoSelected(vodId: string | number | undefined): boolean {
 }
 
 function isVideoImported(vodId: string | number | undefined): boolean {
-  return importedSourceVodIds.value.has(String(vodId ?? ''))
+  const id = String(vodId ?? '')
+  return importedSourceVodIds.value.has(id) || sourceCatalogPage.value.some(video => String(video.vod_id) === id)
 }
 
 // 标记一批 vod_id 为已入库：既服务于后端 in_catalog 回填，也服务于本地导入成功
@@ -734,7 +824,7 @@ function toggleSelectAllCurrentPage(): void {
     const newSet = new Set(selectedSourceVodIds.value)
     for (const v of sourceSearchResults.value) {
       const id = String(v.vod_id ?? '')
-      if (id && !importedSourceVodIds.value.has(id)) {
+      if (id && !isVideoImported(id)) {
         newSet.add(id)
       }
     }
@@ -744,15 +834,16 @@ function toggleSelectAllCurrentPage(): void {
 
 function clearSourceResults(): void {
   cancelSourceSearch()
-  sourceSearching.value = false
-  sourceSearchResults.value = []
-  sourceSearchTotal.value = 0
-  sourceSearchError.value = ''
+  sourceSearchInterrupted = false
+  sourceSearchBatch.value = []
+  sourceCatalogPage.value = []
+  sourceCatalogTotal.value = 0
+  sourceSearchError.value = false
   sourceSearchLimited.value = false
   sourceSearchFiltered.value = 0
-  sourceSearchUnclassified.value = 0
   sourceSearchPage.value = 1
-  sourceSearchPageCount.value = 1
+  sourceRemotePageCount.value = 1
+  sourceRemotePageSize.value = SOURCE_PAGE_SIZE
   hasSourceSearched.value = false
   selectedSourceVodIds.value = new Set()
   importedSourceVodIds.value = new Set()
@@ -764,7 +855,7 @@ async function importCurrentPage(): Promise<void> {
   if (importing.value) return
   // 仅入库未入库的视频
   const toImport = sourceSearchResults.value.filter(v =>
-    !importedSourceVodIds.value.has(String(v.vod_id ?? ''))
+    !isVideoImported(v.vod_id)
   )
   if (toImport.length === 0) {
     showImportMessage('info', t('search.alreadyImportedAll'))
@@ -778,7 +869,7 @@ async function importSelected(): Promise<void> {
   if (importing.value || selectedSourceVodIds.value.size === 0) return
   const selected = sourceSearchResults.value.filter(v => {
     const id = String(v.vod_id ?? '')
-    return id && selectedSourceVodIds.value.has(id) && !importedSourceVodIds.value.has(id)
+    return id && selectedSourceVodIds.value.has(id) && !isVideoImported(id)
   })
   if (selected.length === 0) {
     showImportMessage('info', t('search.alreadyImportedAll'))
@@ -788,18 +879,22 @@ async function importSelected(): Promise<void> {
 }
 
 async function doImport(videos: Video[]): Promise<void> {
-  if (!currentSearchSource.value || videos.length === 0) return
+  const sourceKey = currentSearchSource.value
+  const batch = sourceSearchBatch.value
+  if (!sourceKey || videos.length === 0) return
   importing.value = true
   importMessage.value = { type: '', text: '' }
   try {
     // 使用 any 绕过前端 Video 类型与绑定生成 Video 类型之间的字段差异
-    const count = (await ImportSourceVideos(currentSearchSource.value, videos as any)) as number
+    const count = (await ImportSourceVideos(sourceKey, videos as any)) as number
+    if (currentSearchSource.value !== sourceKey || sourceSearchBatch.value !== batch) return
     // 标记已入库
     markImported(videos.map(v => String(v.vod_id ?? '')).filter(Boolean))
     // 清空选中（已入库的不需要再选）
     selectedSourceVodIds.value = new Set()
     showImportMessage('success', t('search.importSuccess', { count }))
   } catch (e: any) {
+    if (currentSearchSource.value !== sourceKey || sourceSearchBatch.value !== batch) return
     const reason = normalizeApiError(e).message
     showImportMessage('error', reason ? `${t('search.importFailed')}: ${reason}` : t('search.importFailed'))
   } finally {
@@ -824,7 +919,7 @@ function showImportMessage(type: 'success' | 'error' | 'info', text: string): vo
 function onSourceVideoClick(v: Video): void {
   const id = String(v.vod_id ?? '')
   if (!id) return
-  if (importedSourceVodIds.value.has(id)) {
+  if (isVideoImported(id)) {
     router.push(getDetailPath(currentSearchSource.value, v))
   } else {
     toggleSelectVideo(id)
@@ -970,7 +1065,7 @@ function onSourceVideoClick(v: Video): void {
               :style="{ '--cczj-motion-delay': `${idx * 50}ms` }"
             >
               <div class="rec-poster cczj-relative cczj-rounded cczj-overflow-hidden">
-                <RemoteImage
+                <RemoteImage :poster-thumbnail="isAndroidRuntime()"
                   v-if="resolvePic(item)"
                   :src="resolvePic(item)"
                   :alt="resolveName(item)"
@@ -1015,7 +1110,7 @@ function onSourceVideoClick(v: Video): void {
     </div>
 
     <div
-      v-if="hasKeyword && hasSearched && !sourceSearchMode && !hasSourceSearched && list.videos.length > 0 && searchTotalPages > 1"
+      v-if="hasKeyword && hasSearched && !sourceSearchMode && !hasSourceSearched && !list.loading && !list.error && searchTotalPages > 1"
       class="search-pagination cczj-flex cczj-items-center cczj-justify-center cczj-gap-2 cczj-my-4"
     >
       <button
@@ -1059,54 +1154,15 @@ function onSourceVideoClick(v: Video): void {
       <VirtualVideoGrid class="video-grid cczj-grid" :style="gridStyle" :items="list.localVideos" in-catalog :catalog-label="t('search.imported')" @select="goDetailVideo" />
     </div>
 
-    <!-- 源站搜索进度（仅在搜索中且尚未收到任何结果时独占展示） -->
-    <div v-if="hasKeyword && sourceSearching && sourceSearchResults.length === 0" class="source-search-progress-section cczj-mb-6">
-      <div class="search-progress-card">
-        <!-- 步骤指示器 -->
-        <div class="sp-steps">
-          <div class="sp-step" :class="{ active: searchProgress.stage === 'fetching_list' || !searchProgress.stage, done: searchProgress.stage === 'fetching_details' }">
-            <div class="sp-step-dot">
-              <svg v-if="searchProgress.stage === 'fetching_details'" class="sp-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4L19 7"/></svg>
-              <div v-else class="sp-pulse"></div>
-            </div>
-            <span class="sp-step-label">{{ t('search.fetchingList') }}</span>
-          </div>
-          <div class="sp-step-line" :class="{ filled: searchProgress.stage === 'fetching_details' }"></div>
-          <div class="sp-step" :class="{ active: searchProgress.stage === 'fetching_details' }">
-            <div class="sp-step-dot">
-              <div v-if="searchProgress.stage === 'fetching_details'" class="sp-pulse"></div>
-              <svg v-else class="sp-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" style="opacity:0.3"><path d="M5 13l4 4L19 7"/></svg>
-            </div>
-            <span class="sp-step-label">{{ t('search.fetchingDetails') }}</span>
-          </div>
-        </div>
-        <!-- 进度条 -->
-        <div class="sp-bar-wrap">
-          <div class="sp-bar">
-            <div class="sp-bar-fill" :style="{ width: searchProgress.total > 0 ? `${(searchProgress.current / searchProgress.total) * 100}%` : (searchProgress.stage === 'fetching_list' ? '30%' : '70%') }"></div>
-            <div class="sp-bar-shimmer"></div>
-          </div>
-          <span v-if="searchProgress.total > 0" class="sp-bar-pct">{{ searchProgress.current }}/{{ searchProgress.total }}</span>
-        </div>
-        <!-- 状态消息 -->
-        <p class="sp-msg">{{ searchProgress.message || t('search.searchingFromSource') }}</p>
-      </div>
+    <div v-if="hasKeyword && sourceSearching" class="search-progress-card cczj-flex cczj-items-center cczj-gap-5 cczj-mb-6" role="status">
+      <LoadingSpinner inline size="sm" />
+      <span>{{ t(progressLabels[searchProgress.stage]) }}</span>
+      <span v-if="searchProgress.total > 0" class="cczj-text-muted">{{ searchProgress.current }} / {{ searchProgress.total }}</span>
     </div>
 
-    <p v-if="hasKeyword && hasSourceSearched && !sourceSearching && sourceSearchLimited" class="cczj-text-sm cczj-text-muted cczj-mb-4" role="status">{{ t('search.limitedSourceResults') }}</p>
-    <p v-if="hasKeyword && hasSourceSearched && !sourceSearching && sourceSearchFiltered > 0" class="cczj-text-sm cczj-text-muted cczj-mb-4" role="status">{{ t('search.filteredSourceResults', { count: sourceSearchFiltered, unknown: sourceSearchUnclassified }) }}</p>
-
-    <EmptyState v-if="hasKeyword && hasSourceSearched && !sourceSearching && sourceSearchError" :title="t('search.sourceSearchFailed')" :description="sourceSearchError">
-      <Button variant="primary" @click="doSourceSearch(sourceSearchPage)">{{ t('common.retry') }}</Button>
+    <EmptyState v-if="hasKeyword && hasSourceSearched && !sourceSearching && sourceSearchError" :title="t('search.sourceSearchFailed')">
+      <Button variant="primary" @click="retrySourceSearch">{{ t('common.retry') }}</Button>
     </EmptyState>
-
-    <!-- 搜索中顶部紧凑进度条（已开始出现结果后，进度条移到结果区顶部） -->
-    <div v-if="hasKeyword && sourceSearching && sourceSearchResults.length > 0" class="source-inline-progress cczj-mb-3">
-      <div class="sip-bar">
-        <div class="sip-bar-fill" :style="{ width: searchProgress.total > 0 ? `${(searchProgress.current / searchProgress.total) * 100}%` : '70%' }"></div>
-      </div>
-      <span class="sip-msg">{{ searchProgress.message || t('search.searchingFromSource') }}</span>
-    </div>
 
     <EmptyState v-if="hasKeyword && hasSearched && !sourceSearchMode && !hasSourceSearched && !list.loading && list.error" :title="t('errors.searchFailed')" :description="list.error">
       <Button variant="primary" @click="doSearch">{{ t('common.retry') }}</Button>
@@ -1144,20 +1200,19 @@ function onSourceVideoClick(v: Video): void {
       </EmptyState>
     </div>
 
-    <!-- 源站搜索结果（渐进式展示：搜索中也会显示已到达的结果） -->
     <div
       v-if="hasKeyword && hasSourceSearched && sourceSearchResults.length > 0"
       class="source-search-results cczj-mb-4"
     >
-      <div class="results-header source-search-header cczj-flex cczj-items-center cczj-justify-between cczj-gap-2 cczj-mb-3">
+      <div ref="sourceResultsHeader" class="results-header source-search-header cczj-flex cczj-items-center cczj-justify-between cczj-gap-2 cczj-mb-3">
         <span class="results-label cczj-flex cczj-items-center cczj-gap-1">
           <Icon name="globe" :size="12" />
           {{ t('search.sourceSearchResults') }}
-          <span v-if="sourceSearching" class="cczj-text-muted cczj-text-xs cczj-ml-1">{{ t('search.loadingProgressive') }}</span>
         </span>
         <span class="results-count cczj-text-sm cczj-text-muted">
-          {{ t('search.totalItems', { count: sourceSearchTotal }) }}
-          <span v-if="sourceSearchPageCount > 1" class="cczj-ml-2">· {{ t('search.pageInfo', { page: sourceSearchPage, total: sourceSearchPageCount }) }}</span>
+          {{ sourceSearchLimited || sourceSearchPageCount <= 1
+            ? t('search.totalItems', { count: sourceSearchTotal })
+            : t('search.pageItems', { count: sourceSearchResults.length }) }}
         </span>
       </div>
 
@@ -1250,7 +1305,7 @@ function onSourceVideoClick(v: Video): void {
       >
         <button
           class="page-btn cczj-cursor-pointer cczj-rounded"
-          :disabled="sourceSearchPage <= 1"
+          :disabled="importing || sourceSearchPage <= 1"
           :aria-label="t('search.prevPage')"
           @click="goSourceSearchPage(sourceSearchPage - 1)"
         >
@@ -1262,18 +1317,20 @@ function onSourceVideoClick(v: Video): void {
             v-else
             class="page-btn cczj-cursor-pointer cczj-rounded"
             :class="{ active: p === sourceSearchPage }"
+            :aria-current="p === sourceSearchPage ? 'page' : undefined"
+            :disabled="importing"
             @click="goSourceSearchPage(p)"
           >{{ p }}</button>
         </template>
         <button
           class="page-btn cczj-cursor-pointer cczj-rounded"
-          :disabled="sourceSearchPage >= sourceSearchPageCount"
+          :disabled="importing || sourceSearchPage >= sourceSearchPageCount"
           :aria-label="t('search.nextPage')"
           @click="goSourceSearchPage(sourceSearchPage + 1)"
         >
           <Icon name="chevron-right" :size="12" />
         </button>
-        <span class="page-info cczj-text-sm cczj-text-muted">{{ t('search.pageInfo', { page: sourceSearchPage, total: sourceSearchPageCount }) }} · {{ t('search.totalItems', { count: sourceSearchTotal }) }}</span>
+        <span class="page-info cczj-text-sm cczj-text-muted">{{ t('search.pageInfo', { page: sourceSearchPage, total: sourceSearchPageCount }) }}</span>
       </div>
 
     <div
@@ -1282,8 +1339,7 @@ function onSourceVideoClick(v: Video): void {
     >
       <EmptyState
         icon="📡"
-        :title="t(sourceSearchFiltered > 0 ? 'search.filteredSourcePage' : sourceSearchLimited ? 'search.noSourceCandidates' : 'search.noSourceResults')"
-        :description="sourceSearchFiltered > 0 ? undefined : t('search.noSourceResultsHint')"
+        :title="t(sourceSearchFiltered > 0 ? 'search.filteredSourcePage' : 'search.noSourceResults')"
       />
     </div>
 

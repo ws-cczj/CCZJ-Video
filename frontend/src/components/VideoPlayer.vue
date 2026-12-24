@@ -121,9 +121,19 @@ const playerTrace = createPlayerTrace()
 const playerEvents = createPlayerEvents(playerTrace.id)
 let mediaLoadStarted=performance.now(),firstPlayingLogged=false
 let firstPresented=false
+let mediaLoad = 0
+const exportedStartupStages = new Set([
+  'player_resume_loaded', 'player_source_attached', 'player_playlist_request', 'player_manifest_parsed',
+  'player_level_loaded', 'player_first_fragment_loaded', 'player_metadata_loaded', 'player_autoplay_requested',
+  'player_autoplay_blocked', 'player_media_playing', 'player_first_presented_frame',
+])
 function logStartup(kind:string,data:Record<string,unknown>={}):void {
-  const detail={player_session_id:playerTrace.id,elapsed_ms:Math.round(performance.now()-mediaLoadStarted),...data}
-  playerEvents.event(kind,detail)
+  const detail={player_session_id:playerTrace.id,media_load:mediaLoad,elapsed_ms:Math.round(performance.now()-mediaLoadStarted),...data}
+  if (kind === 'player_media_load') playerEvents.event(kind, detail)
+  else if (exportedStartupStages.has(kind)) {
+    const operation = kind === 'player_playlist_request' ? `${kind}.${data.operation}` : kind
+    playerEvents.event('player_startup', {...detail, operation})
+  }
   void WriteLog({level:'INFO',source:'player',message:`[player.startup] ${kind}`,detail:JSON.stringify(detail)}).catch(()=>{})
 }
 
@@ -153,7 +163,7 @@ function retryPlayback(): void {
   if(casting.value){mobileChrome.value?.toggle('cast');return}
   const video = getVideoEl()
   if (!video || !props.url) return
-  const state=checkpoint()
+  const state=errorMsg.value && lastCheckpoint ? { ...lastCheckpoint } : checkpoint()
   if(state&&!lastCheckpoint&&(portrait||autoPlayEnabled.value))state.paused=false
   errorMsg.value = ''
   showNetworkError.value = false
@@ -444,14 +454,18 @@ function settleMediaReadiness(video: HTMLVideoElement): void {
 }
 
 const segmentIssue = ref<BlockedSegment | null>(null)
+let lastMediaProgress = 0
+function noteMediaProgress() { lastMediaProgress = performance.now() }
 const source = createPlaybackSource({
+  progress: noteMediaProgress,
   segmentIssue: issue => { segmentIssue.value = issue },
   streams: streams => { m3u8StreamInfo.value = streams },
   error: (code, detail) => {
     clearRecovery()
     playerEvents.issue('source',code,code==='timeout')
-    if (code === 'timeout') showNetworkError.value = true
-    errorMsg.value = code === 'unsupported' ? tr('player.errHlsUnsupported')
+    showNetworkError.value = code !== 'unsupported'
+    errorMsg.value = code !== 'unsupported' && navigator.onLine === false ? tr('player.offline')
+      : code === 'unsupported' ? tr('player.errHlsUnsupported')
       : code === 'load_failed' ? tr('player.errLoadFailed')
       : code === 'timeout' ? tr('player.errNetworkTimeout')
       : tr('player.errStreamLoadFailed', { detail: detail || tr('player.unknownError') })
@@ -471,10 +485,69 @@ const source = createPlaybackSource({
   networkIssue: detail => logStartup('player_network_issue', detail),
 })
 
+// This deadline also covers native playback and time spent resolving the
+// transport before HLS has an error callback. Allow cached media to start offline.
+function watchMediaWait(video: HTMLVideoElement, session: ReturnType<typeof mediaSession.capture>): void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function blocked() {
+    return !session.current() || !loading.value || casting.value || !!errorMsg.value || !!segmentIssue.value || (document.hidden && !isPiP.value)
+  }
+  function arm() {
+    clearTimeout(timer)
+    if (blocked()) return
+    noteMediaProgress()
+    check()
+  }
+  function check() {
+    if (blocked()) return
+    const offline = navigator.onLine === false
+    const phase = !prepared.value ? 'startup' : video.seeking ? 'seek' : recoveryVisible.value ? 'recovery' : 'buffer'
+    const budget = offline ? 1800 : phase === 'startup' ? 20000 : phase === 'seek' ? 15000 : phase === 'recovery' ? 30000 : 25000
+    const remaining = budget - (performance.now() - lastMediaProgress)
+    if (remaining > 0) {
+      timer = setTimeout(session.guard(check), Math.ceil(remaining))
+      return
+    }
+    logStartup('player_wait_expired', { phase, offline })
+    if (prepared.value && video.currentTime > 0) lastCheckpoint = checkpoint()
+    playerEvents.issue('source', offline ? 'offline' : 'timeout', true)
+    playback.cancel()
+    mediaSession.reset()
+    telemetry.stop()
+    source.dispose(video)
+    video.onerror = null
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+    clearRecovery()
+    endStall()
+    playing.value = false
+    loading.value = false
+    showNetworkError.value = true
+    errorMsg.value = t(offline ? 'player.offline' : 'player.errNetworkTimeout')
+  }
+  const stop = watch([loading, casting, errorMsg, segmentIssue, isPiP], arm, { immediate: true })
+  const options = { signal: session.signal }
+  video.addEventListener('seeking', arm, options)
+  video.addEventListener('loadedmetadata', noteMediaProgress, options)
+  let bufferedEnd = 0
+  video.addEventListener('progress', () => {
+    const ranges = video.buffered
+    if (!ranges.length) return
+    const end = ranges.end(ranges.length - 1)
+    if (end !== bufferedEnd) noteMediaProgress()
+    bufferedEnd = end
+  }, options)
+  window.addEventListener('offline', arm, options)
+  window.addEventListener('online', arm, options)
+  document.addEventListener('visibilitychange', arm, options)
+  session.signal.addEventListener('abort', () => { clearTimeout(timer); stop() }, { once: true })
+}
+
 async function loadHls(video: HTMLVideoElement, url: string, continuation?:Continuation): Promise<void> {
   mediaLoadStarted=performance.now();firstPlayingLogged=false
   firstPresented=false
-  playerTrace.mediaChanged()
+  mediaLoad = playerTrace.mediaChanged()
   logStartup('player_media_load',{host:mediaHost(url)})
   perf.beginLoad(mediaHost(url))
   resetPerfBaseline(video)
@@ -492,6 +565,7 @@ async function loadHls(video: HTMLVideoElement, url: string, continuation?:Conti
   bindCommonVideoEvents(video)
   errorMsg.value = ''
   loading.value = true
+  watchMediaWait(video, session)
   startLoadingStats()
   try {
     const startPosition = resume.load(continuation?.position).then(() => {
@@ -578,7 +652,7 @@ function bindCommonVideoEvents(video: HTMLVideoElement): void {
     playing.value = false
     loading.value = !prepared.value || autoplayStarting.value
     stopLoadingStats()
-    clearNetworkErrTimer()
+    if (prepared.value) clearNetworkErrTimer()
   })
   on('seeked', () => alignPlaybackClock(video))
   on('timeupdate', () => {
@@ -676,7 +750,7 @@ function bindCommonVideoEvents(video: HTMLVideoElement): void {
   })
   on('error', () => {
     loading.value = false
-    clearRecovery();errorMsg.value = t('player.errLoadFailed'); showNetworkError.value = true
+    clearRecovery();errorMsg.value = navigator.onLine === false ? t('player.offline') : t('player.errLoadFailed'); showNetworkError.value = true
     // 媒体元素自己的错误只在换源回退直连时出现（hls.js 路径的错误走 Hls.Events.ERROR）。
     // 首播耗时不结算：这次装载根本没有出画，记它会把它算成一次成功的快。
     endStall()
@@ -1215,13 +1289,13 @@ defineExpose({ isPlaying:computed(()=>playing.value&&!loading.value&&!casting.va
       </div>
     </transition>
 
-    <Teleport v-if="!casting && loading && (mobile || portrait)" :to="portraitPresentationHost ?? 'body'" :disabled="!portrait || !portraitPresentationHost">
+    <Teleport v-if="!casting && !errorMsg && loading && (mobile || portrait)" :to="portraitPresentationHost ?? 'body'" :disabled="!portrait || !portraitPresentationHost">
       <div class="cczj-mobile-video-loading" :class="{ 'cczj-mobile-video-loading-initial': !videoReady && !portrait, 'cczj-mobile-video-loading-portrait': portrait }">
         <img :src="loadingGif" class="loading-spinner" alt="" aria-hidden="true" />
         <span><span role="status">{{ t(recoveryVisible ? 'player.recoveringPlayback' : 'mobile.videoLoading') }}</span><span v-if="loadingElapsed > 0"> · {{ loadingElapsed }}s</span><span v-if="loadingSpeed"> · {{ loadingSpeed }}</span><span v-if="prepared && loadingTotal > 0"> · {{ t('player.cachedSegments', { cached: loadingCached, total: loadingTotal }) }}</span></span>
       </div>
     </Teleport>
-    <div v-if="!casting && !mobile && !portrait && loading" class="loading">
+    <div v-if="!casting && !errorMsg && !mobile && !portrait && loading" class="loading">
       <div class="loading-overlay">
         <!-- 加载动画 -->
         <img :src="loadingGif" class="loading-spinner" :alt="t('common.loading')" />
@@ -1254,7 +1328,7 @@ defineExpose({ isPlaying:computed(()=>playing.value&&!loading.value&&!casting.va
         </div>
       </div>
     </div>
-    <div v-else-if="!casting && errorMsg" class="player-error">
+    <div v-else-if="!casting && errorMsg" class="player-error" role="alert">
       <span>⚠</span>
       <span>{{ errorMsg }}</span>
       <div v-if="showNetworkError || portrait" class="error-actions">

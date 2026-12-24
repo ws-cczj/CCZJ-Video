@@ -37,7 +37,7 @@ func (p *Pool) Refresh(ctx context.Context) (resultErr error) {
 	if !due {
 		return nil
 	}
-	p.nextProbe = now.Add(time.Duration(p.config.RefreshMinutes) * time.Minute)
+	p.nextProbe = now.Add(min(25*time.Minute, time.Duration(p.config.RefreshMinutes)*time.Minute))
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()

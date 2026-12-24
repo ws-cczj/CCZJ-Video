@@ -126,6 +126,7 @@ func (s *Service) auditSources(ctx context.Context, kind model.SourceKind) error
 			return err
 		}
 		call, cancel := context.WithTimeout(call, 90*time.Second)
+		started := time.Now().UnixNano()
 		result := engine.execute(call, source, prior.DeepAt <= time.Now().Add(-deepInterval).Unix())
 		interrupted := errors.Is(call.Err(), context.Canceled)
 		cancel()
@@ -147,12 +148,12 @@ func (s *Service) auditSources(ctx context.Context, kind model.SourceKind) error
 				gone = gone && failure.Code == "SOURCE_GONE"
 			}
 			if gone {
-				if err := db.RecordReadingSearchHealth(ctx, kind, source.ID, "SOURCE_GONE"); err != nil {
+				if err := db.RecordReadingAttempt(ctx, kind, source.ID, "SOURCE_GONE", started, 0); err != nil {
 					return err
 				}
 				for _, row := range installed {
 					if sourceQualityID(string(kind), row.ApiUrl, row.StrategyConfig) == source.ID {
-						if err := db.PauseMissingReadingSource(ctx, row.SourceKey, row.StrategyConfig); err != nil {
+						if err := db.PauseMissingReadingSource(ctx, row.SourceKey, row.StrategyConfig, source.ID); err != nil {
 							return err
 						}
 					}

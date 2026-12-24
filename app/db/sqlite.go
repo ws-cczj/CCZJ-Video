@@ -48,9 +48,8 @@ func SetLogger(fn func(level, msg string)) {
 	logFn = fn
 }
 
-func logInfo(msg string)  { safeLog("INFO", msg) }
-func logWarn(msg string)  { safeLog("WARN", msg) }
-func logError(msg string) { safeLog("ERROR", msg) }
+func logInfo(msg string) { safeLog("INFO", msg) }
+func logWarn(msg string) { safeLog("WARN", msg) }
 
 func safeLog(level, msg string) {
 	defer func() { _ = recover() }()
@@ -153,9 +152,6 @@ func Open(dir string) (database *sqlx.DB, err error) {
 	database.SetMaxOpenConns(8)
 	database.SetMaxIdleConns(4)
 	database.SetConnMaxLifetime(0)
-	if err = createSchema(database); err != nil {
-		return database, err
-	}
 	database, err = migrateDatabase(database, dir)
 	return database, err
 }
@@ -192,13 +188,19 @@ func migrateDatabase(database *sqlx.DB, dir string) (*sqlx.DB, error) {
 		}
 	}
 	if pending == 0 {
-		return database, nil
+		if err := createSchema(database); err != nil {
+			return database, err
+		}
+		return database, createDatabaseIndexes(database)
 	}
 	backup, err := backupBeforeMigrations(database, dir, pending)
 	if err != nil {
 		return database, err
 	}
 	logInfo(fmt.Sprintf("迁移前已备份数据库: %s", backup))
+	if err := createSchema(database); err != nil {
+		return database, err
+	}
 	if _, err := migrateToLatest(database); err != nil {
 		return database, err
 	}
@@ -277,7 +279,10 @@ func PassiveCheckpoint(ctx context.Context) error {
 }
 
 func createTables() error {
-	return createSchema(instance)
+	if err := createSchema(instance); err != nil {
+		return err
+	}
+	return createDatabaseIndexes(instance)
 }
 
 func createSchema(database *sqlx.DB) error {
@@ -326,6 +331,7 @@ func createSchema(database *sqlx.DB) error {
 			season_count TEXT DEFAULT '',
 			episode_count TEXT DEFAULT '',
 			douban_cooldown_until DATETIME DEFAULT NULL,
+ douban_rating_until DATETIME DEFAULT NULL,
 			douban_search_failures INTEGER DEFAULT 0,
 			douban_last_attempt_at DATETIME DEFAULT NULL,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -393,20 +399,10 @@ func createSchema(database *sqlx.DB) error {
 		}
 	}
 
-	// 旧版已合并到 global_video 的表，删除干净
-	_, _ = database.Exec(`DROP TABLE IF EXISTS douban_info`)
-	_, _ = database.Exec(`DROP TABLE IF EXISTS id_mappings`)
-
-	// 旧版归一化索引由迁移 v3 负责删除并重建，这里不再每次启动都 drop 重建。
-
-	return createDatabaseIndexes(database)
+	return nil
 }
 
-// createIndexes 建出当前 schema 需要的全部索引，可重复执行。
-func createIndexes() error {
-	return createDatabaseIndexes(instance)
-}
-
+// createDatabaseIndexes 建出当前 schema 需要的全部索引，可重复执行。
 func createDatabaseIndexes(database *sqlx.DB) error {
 	// 创建索引（IF NOT EXISTS 确保幂等）
 	// global_video: 名称归一化唯一索引。name_norm 由 Go 侧那一份归一化实现写入，

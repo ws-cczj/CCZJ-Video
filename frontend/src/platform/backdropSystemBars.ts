@@ -78,10 +78,16 @@ export function useBackdropSystemBars(element:Ref<HTMLElement|undefined>, screen
     nativeMotion=false
   }
   const stage=()=>element.value?.parentElement
-  const navElement=()=>stage()?.querySelector<HTMLElement>('.cczj-mobile-navigation')
+  // The navigation is a direct child of the stage; avoid walking every card
+  // and cached page when a gesture updates the two system bars.
+  const navElement=()=>{
+    const node=stage()?.lastElementChild
+    return node instanceof HTMLElement && node.classList.contains('cczj-mobile-navigation') ? node : undefined
+  }
   function dark(path?:string):boolean {
-    const scenes=stage()?.querySelectorAll<HTMLElement>('[data-path]')
-    const scene=path?Array.from(scenes||[]).find(node=>node.dataset.path===path):stage()?.querySelector('[data-route-active="true"]')
+    const viewport = element.value?.nextElementSibling
+    const scene = Array.from(viewport?.children ?? []).find(node => node instanceof HTMLElement &&
+      (path ? node.dataset.path === path : node.dataset.routeActive === 'true'))
     return !!scene?.querySelector('[data-cczj-chrome="cinema"],[data-cczj-media-active=true]') || (!path && cinema()) || !!path?.startsWith('/player/')
   }
   function render():void {
@@ -91,7 +97,7 @@ export function useBackdropSystemBars(element:Ref<HTMLElement|undefined>, screen
     const chrome=amount>=.5?'cinema':'theme'
     if(root&&root.dataset.cczjChrome!==chrome)root.dataset.cczjChrome=chrome
     if(nav){
-      if(motion){
+      if(motion && (fromCinema !== toCinema || interrupted)){
         const fill=[24,25,28,1].map((value,index)=>normal.fill[index]*(1-amount)+value*amount)
         nav.style.backgroundColor=`rgba(${fill.slice(0,3).map(Math.round).join(',')},${fill[3]})`
         nav.style.setProperty('--cczj-navigation-veil-opacity','0')
@@ -110,14 +116,25 @@ export function useBackdropSystemBars(element:Ref<HTMLElement|undefined>, screen
     motion={from,to,progress:Math.max(0,Math.min(1,progress))};render()
   }
   function move(from:string,to:string,progress:number):void {
+    const samePair = motion?.from === from && motion.to === to
+    const takeover = nativeMotion || !!navMotion || motionFrame !== undefined || motionDeadline !== undefined
+    if (samePair && !takeover && (fromCinema === toCinema || motion?.progress === progress)) {
+      if (motion) motion.progress = Math.max(0, Math.min(1, progress))
+      return
+    }
     interrupted=false;interruptedNav=undefined
-    cancelMotion();lastColor=undefined
+    if (takeover) {
+      cancelMotion()
+      lastColor=undefined
+    }
     applyProgress(from,to,progress)
   }
   function begin(from:string,to:string):void {
     interrupted=!!navMotion||nativeMotion||motionFrame!==undefined
-    interruptedNav=interrupted&&navElement()?getComputedStyle(navElement()!).backgroundColor:undefined
-    cancelMotion();lastColor=undefined
+    const currentNav = interrupted ? navElement() : undefined
+    interruptedNav = currentNav ? getComputedStyle(currentNav).backgroundColor : undefined
+    cancelMotion()
+    if (interrupted) lastColor=undefined
     // A new automatic target continues from the current native colour. Only
     // interrupted navigation samples its small surface once to retain pixels.
     nativeMotion=interrupted
@@ -128,14 +145,18 @@ export function useBackdropSystemBars(element:Ref<HTMLElement|undefined>, screen
   }
   function finish():void {
     interrupted=false;interruptedNav=undefined
-    cancelMotion();lastColor=undefined
+    if (nativeMotion) lastColor=undefined
+    cancelMotion()
     motion=undefined;motionIdentity='';render();refresh()
   }
   function settle(from:string,to:string,scene:HTMLElement,progress=1,hold=false):void {
     cancelMotion()
-    if(motionIdentity!==from+'\n'+to)applyProgress(from,to,0)
+    // The target may have mounted after begin(), including lazy tab previews.
+    const startProgress = motion?.from === from && motion.to === to ? motion.progress : 0
+    motionIdentity = ''
+    applyProgress(from,to,startProgress)
     const start=motion?.progress??0,target=Math.max(0,Math.min(1,progress))
-    if(fromCinema===toCinema&&!interrupted){motion=undefined;motionIdentity='';render();return}
+    if(fromCinema===toCinema&&!interrupted){motion=undefined;motionIdentity='';render();refresh();return}
     // Read timing once. Subsequent frames are owned by CSS/WAAPI and Android,
     // not by a read-layout/write-style loop on the browser main thread.
     const style=getComputedStyle(scene)
@@ -237,7 +258,7 @@ export function useBackdropSystemBars(element:Ref<HTMLElement|undefined>, screen
     if(!src){cached=undefined;publish(fallback);return}
     if(cached?.src!==src)publish(fallback,false)
     const image=cached?.src===src?cached.image:await readImagePixels(src,request.signal)
-    if(disposed||token!==generation)return
+    if(disposed||token!==generation||motion||motionFrame!==undefined)return
     if(!image){publish(fallback,false);return}
     cached={src,image}
     const translation=/translate3d\(([-\d.]+)%,([-\d.]+)%/.exec(node.style.transform)
@@ -251,8 +272,8 @@ export function useBackdropSystemBars(element:Ref<HTMLElement|undefined>, screen
     if(disposed)return
     // A theme reveal owns transient colours. Sample its final palette once.
     if(document.documentElement.hasAttribute('data-cczj-theme-reveal'))return
+    if(scheduled!==undefined || motion || motionFrame!==undefined)return
     generation++;request?.abort()
-    if(scheduled!==undefined)return
     scheduled=requestAnimationFrame(()=>{scheduled=undefined;void update()})
   }
   watch([element,screen,cinema],refresh,{flush:'post'})

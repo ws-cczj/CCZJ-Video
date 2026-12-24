@@ -78,9 +78,6 @@ var (
 	// 分页信息正则
 	paginatorRegex = regexp.MustCompile(`<div id="paginator"[\s\S]*?</div>`)
 	nextPageRegex  = regexp.MustCompile(`start=(\d+)`)
-
-	// 评论总数估算正则（从分页器提取）
-	totalCommentsHintRegex = regexp.MustCompile(`(\d+)\s*条`)
 )
 
 // commentRefresh 给后台静默刷新去重：running 保证同一页同时只有一在飞，

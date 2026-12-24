@@ -121,6 +121,14 @@ export class Source {
      * @param {Partial<Source>} [$$source = {}] - The source object to create the Source.
      */
     constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * Explicit intent distinguishes switching to the built-in strategy from an omitted field.
+             * @member
+             * @type {boolean | undefined}
+             */
+            this["replace_strategy"] = undefined;
+        }
         if (!("id" in $$source)) {
             /**
              * @member

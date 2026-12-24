@@ -2,35 +2,18 @@ package library
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"unicode"
 
 	"cczjVideo/app/db"
 	"cczjVideo/app/library/quality"
 	"cczjVideo/app/model"
-	"github.com/mozillazg/go-pinyin"
+	"cczjVideo/app/textvariant"
 )
 
 var phoneticTitles struct {
 	sync.Once
 	byKind map[model.SourceKind]map[string][]string
-}
-
-func phoneticKey(value string) string {
-	var out strings.Builder
-	for _, r := range strings.ToLower(value) {
-		if r >= 'a' && r <= 'z' || unicode.IsDigit(r) {
-			out.WriteRune(r)
-		}
-	}
-	return out.String()
-}
-
-func titlePinyin(title string) string {
-	args := pinyin.NewArgs()
-	args.Fallback = func(r rune, _ pinyin.Args) []string { return []string{string(r)} }
-	return phoneticKey(strings.Join(pinyin.LazyPinyin(title, args), ""))
 }
 
 // Resolve full pinyin against known titles, never guess arbitrary syllables as
@@ -42,7 +25,7 @@ func resolveSearchKeyword(ctx context.Context, kind model.SourceKind, query stri
 			return query, nil
 		}
 	}
-	key := phoneticKey(query)
+	key := textvariant.PhoneticKey(query)
 	if len(key) < 4 {
 		return query, nil
 	}
@@ -54,7 +37,7 @@ func resolveSearchKeyword(ctx context.Context, kind model.SourceKind, query stri
 			if err == nil {
 				for _, work := range corpus.Works {
 					for _, title := range append([]string{work.Title}, work.Aliases...) {
-						if k := titlePinyin(title); k != "" {
+						if k := textvariant.TitlePinyin(title); k != "" {
 							index[k] = append(index[k], work.Title)
 						}
 					}
@@ -91,7 +74,7 @@ func resolveSearchKeyword(ctx context.Context, kind model.SourceKind, query stri
 		if err := rows.Scan(&title); err != nil {
 			return "", err
 		}
-		if titlePinyin(title) == key {
+		if textvariant.TitlePinyin(title) == key {
 			candidates[title] = true
 		}
 	}

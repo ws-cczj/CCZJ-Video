@@ -115,6 +115,9 @@ func (s *imageStore) write(rawURL string, data []byte, contentType string) {
 	if !s.enabled() {
 		return
 	}
+	s.mu.Lock()
+	delete(s.failures, rawURL)
+	s.mu.Unlock()
 	path := s.pathFor(rawURL)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		applog.Warn("[ImageCache] 建目录失败: %v", err)
@@ -168,23 +171,20 @@ func (s *imageStore) schedulePrune() {
 	}
 }
 
-// noteFailure / allow 实现抓失败的冷却，与前端 imageProxyFallbackCache 同一套判定，
-// 放在 Go 侧是因为现在出网与否由这里决定，冷却只有在这一层才拦得住请求。
-func (s *imageStore) allow(rawURL string) bool {
+// The shared store owns failure deadlines for all callers.
+func (s *imageStore) allow(key string) bool { return s.retrySeconds(key) == 0 }
+func (s *imageStore) retrySeconds(key string) int {
 	if !s.enabled() {
-		return true
+		return 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	failedAt, ok := s.failures[rawURL]
-	if !ok {
-		return true
+	remaining := time.Until(s.failures[key].Add(imageFailureTTL))
+	if remaining <= 0 {
+		delete(s.failures, key)
+		return 0
 	}
-	if time.Since(failedAt) > imageFailureTTL {
-		delete(s.failures, rawURL)
-		return true
-	}
-	return false
+	return int((remaining + time.Second - 1) / time.Second)
 }
 
 func (s *imageStore) noteFailure(rawURL string) {
@@ -193,8 +193,15 @@ func (s *imageStore) noteFailure(rawURL string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.failures) > 512 {
-		s.failures = map[string]time.Time{}
+	if _, ok := s.failures[rawURL]; !ok && len(s.failures) >= 512 {
+		var oldest string
+		var at time.Time
+		for k, t := range s.failures {
+			if at.IsZero() || t.Before(at) {
+				oldest, at = k, t
+			}
+		}
+		delete(s.failures, oldest)
 	}
 	s.failures[rawURL] = time.Now()
 }

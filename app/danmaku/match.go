@@ -16,14 +16,15 @@ import (
 )
 
 type MatchRequest struct {
-	LocalKey     string `json:"localKey"`
-	Title        string `json:"title"`
-	Year         string `json:"year"`
-	Kind         string `json:"kind"`
-	EpisodeLabel string `json:"episodeLabel"`
-	DurationMS   int64  `json:"durationMs"`
-	PositionMS   int64  `json:"positionMs"`
-	FreshDays    int    `json:"freshDays"` // Retained for callers compiled with the previous cache policy.
+	RetryProviders []string `json:"retryProviders,omitempty"`
+	LocalKey       string   `json:"localKey"`
+	Title          string   `json:"title"`
+	Year           string   `json:"year"`
+	Kind           string   `json:"kind"`
+	EpisodeLabel   string   `json:"episodeLabel"`
+	DurationMS     int64    `json:"durationMs"`
+	PositionMS     int64    `json:"positionMs"`
+	FreshDays      int      `json:"freshDays"` // Retained for callers compiled with the previous cache policy.
 }
 type MatchAttempt struct {
 	Provider  string `json:"provider"`
@@ -95,6 +96,22 @@ func (s *Service) match(ctx context.Context, request MatchRequest, settings Sour
 		matchLog(ctx, "danmaku match completed", applog.Fields{"provider": provider, "duration_ms": time.Since(began).Milliseconds(), "code": apperror.CodeOf(err), "matched": result.Binding != nil})
 	}()
 	order := settings.orderedProviders()
+	if len(request.RetryProviders) > 0 {
+		if len(request.RetryProviders) > len(builtinProviders) {
+			return MatchResult{}, apperror.New(apperror.Validation, "弹幕来源数量无效")
+		}
+		requested := make(map[string]bool, len(request.RetryProviders))
+		for _, name := range request.RetryProviders {
+			requested[name] = true
+		}
+		filtered := order[:0]
+		for _, name := range order {
+			if requested[name] {
+				filtered = append(filtered, name)
+			}
+		}
+		order = filtered
+	}
 	result = MatchResult{Attempts: []MatchAttempt{}, TraceID: traceID}
 	identity := sha256.Sum256([]byte(request.LocalKey))
 	matchLog(ctx, "danmaku match started", applog.Fields{"media_id": hex.EncodeToString(identity[:8]), "title": request.Title, "year": request.Year, "kind": request.Kind, "episode": request.EpisodeLabel, "duration_ms": request.DurationMS, "providers": order})

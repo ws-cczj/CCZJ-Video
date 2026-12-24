@@ -1,10 +1,10 @@
 import { CCZJ } from '../constants/cczj'
 import * as AppMod from '../api/app'
 import { decodeDetail } from '../api/video'
-import { readStorageRecord } from '../platform/storage'
+import { readStorageRecord, trimStorageRecord } from '../platform/storage'
 import { createDebouncedWriter } from '../platform/debouncedWrite'
 import { normalizePlayLines } from '../utils/playLines'
-import type { Episode, PlayLine, Video, VideoDetailResponse } from '../types'
+import type { PlayLine, VideoDetailResponse } from '../types'
 
 /**
  * The detail cache is intentionally separate from the Pinia video store:
@@ -21,8 +21,7 @@ interface StoredDetailEntry {
 // v3: 详情新增了 $$$ 多线路拆分后的 lines，且 v2 条目里的集表是旧解析器把整条多线路
 // 串当一集存下来的脏地址，必须整体失效而不是继续复用。
 const STORAGE_KEY = CCZJ.Storage.detailCache
-// 一条多线路影片的条目现在装着每线路的完整集表，体积按线路数翻倍；条目数相应下调，
-// 否则超出浏览器配额时 writeStorage 只会静默丢缓存。
+// 多线路影片包含每条线路的完整集表，需同时限制单条和总容量。
 const MAX_ENTRIES = 12
 const MAX_ENTRY_BYTES = 1024 * 1024
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024
@@ -85,24 +84,26 @@ function detailEntries(): Record<string, StoredDetailEntry> {
 
 const persistDetails = createDebouncedWriter(STORAGE_KEY, detailEntries)
 
-function hasLargeM3u8(response: VideoDetailResponse, rawSize: number): boolean {
-  const urls = normalizePlayLines(response)
-    .flatMap((line) => line.episodes)
-    .map((ep) => String(ep.ep_url || ''))
-    .filter((url) => /\.m3u8(?:\?|$)/i.test(url) || url.length >= LARGE_M3U8_URL)
-  const total = urls.reduce((sum, url) => sum + url.length, 0)
-  return rawSize >= LARGE_JSON_SIZE || urls.some((url) => url.length >= LARGE_M3U8_URL) || total >= LARGE_M3U8_TOTAL
+function hasLargeM3u8(lines: PlayLine[]): boolean {
+  let total = 0
+  for (const line of lines) {
+    for (const ep of line.episodes) {
+      const url = ep.ep_url || ''
+      if (url.length >= LARGE_M3U8_URL) return true
+      if (/\.m3u8(?:\?|$)/i.test(url)) total += url.length
+      if (total >= LARGE_M3U8_TOTAL) return true
+    }
+  }
+  return false
 }
 
 async function encode(response: VideoDetailResponse): Promise<StoredDetailEntry> {
   // 只存 lines：episodes 本来就是首条线路的集表，两份都写会让多线路影片的缓存翻倍。
-  const payload = JSON.stringify({
-    video: response.video || null,
-    lines: normalizePlayLines(response),
-  })
+  const lines = normalizePlayLines(response)
+  const payload = JSON.stringify({ video: response.video || null, lines })
   const now = Date.now()
 
-  if (hasLargeM3u8(response, payload.length)) {
+  if (payload.length >= LARGE_JSON_SIZE || hasLargeM3u8(lines)) {
     try {
       const compress = (AppMod as any).CompressDetailJSONBrotli
       if (typeof compress === 'function') {
@@ -145,14 +146,21 @@ async function decode(entry: StoredDetailEntry): Promise<VideoDetailResponse | n
   }
 }
 
-function trim(entries: Record<string, StoredDetailEntry>): void {
-  let bytes = 4, count = 0
-  const keys = Object.keys(entries).sort((a, b) => entries[b].accessedAt - entries[a].accessedAt)
-  for (const key of keys) {
-    const size = (JSON.stringify(key).length + JSON.stringify(entries[key]).length + 2) * 2
-    if (size > MAX_ENTRY_BYTES || bytes + size > MAX_TOTAL_BYTES || count >= MAX_ENTRIES) delete entries[key]
-    else { bytes += size; count++ }
+// Chunks never change on a hit. Measure escaping once and reserve room for
+// timestamps and metadata instead of serialising every title on each insert.
+const chunkBytes = new WeakMap<StoredDetailEntry, number>()
+function detailBytes(key: string, entry: StoredDetailEntry): number {
+  let bytes = chunkBytes.get(entry)
+  if (bytes === undefined) {
+    bytes = JSON.stringify(entry.chunks).length * 2
+    chunkBytes.set(entry, bytes)
   }
+  return bytes + (JSON.stringify(key).length + 112) * 2
+}
+
+function trim(entries: Record<string, StoredDetailEntry>): void {
+  trimStorageRecord(entries, { count: MAX_ENTRIES, entryBytes: MAX_ENTRY_BYTES, bytes: MAX_TOTAL_BYTES },
+    detailBytes, (a, b) => b.accessedAt - a.accessedAt)
 }
 
 export async function readDetailCache(
@@ -187,6 +195,7 @@ export async function writeDetailCache(
   vodId: string,
   response: VideoDetailResponse,
   globalId = 0,
+  current: () => boolean = () => true,
 ): Promise<void> {
   if (!sourceKey || (!vodId && !globalId) || !response.video) return
   if ((vodId && String(response.video.vod_id) !== vodId) ||
@@ -194,7 +203,7 @@ export async function writeDetailCache(
   const entries = detailEntries()
   const epoch = generation
   const entry = await encode(response)
-  if (epoch !== generation) return
+  if (epoch !== generation || !current()) return
   entries[makeKey(sourceKey, vodId, globalId)] = entry
   trim(entries)
   persistDetails.schedule()
@@ -210,12 +219,15 @@ export function dropDetailCache(sourceKey: string, vodIds?: string[]): number {
   if (!sourceKey) return 0
   generation++
   const entries = detailEntries()
-  const keys = vodIds?.length
-    ? vodIds.map((vodId) => makeKey(sourceKey, vodId))
-    : Object.keys(entries).filter((key) => key.startsWith(`${sourceKey}:`))
+  // Legacy global-only keys contain no vod_id. A scoped deletion cannot
+  // reliably identify their title without decompressing the entire snapshot.
+  const wanted = vodIds?.length ? new Set(vodIds.map(id => makeKey(sourceKey, id))) : null
   let removed = 0
-  for (const key of keys) {
-    if (delete entries[key]) removed++
+  for (const key of Object.keys(entries)) {
+    if (!key.startsWith(`${sourceKey}:`)) continue
+    if (wanted && !wanted.has(key) && !key.startsWith(`${sourceKey}:global:`)) continue
+    delete entries[key]
+    removed++
   }
   if (removed > 0) persistDetails.schedule()
   return removed

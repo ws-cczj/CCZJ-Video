@@ -144,9 +144,11 @@ let bindFrame: number | null = null
 let bindTimer: ReturnType<typeof setTimeout> | null = null
 
 function bindScroll(): void {
+  const next = getScrollContainer()
+  if (compact.value && next && next === scroller) return
   unbindScroll()
   stopScrollAnimation()
-  scroller = getScrollContainer()
+  scroller = next
   if (scroller) {
     scroller.addEventListener('scroll', onScroll, { passive: true })
     // Initial binding runs while the route tree is changing. Read scrollTop
@@ -175,6 +177,7 @@ function unbindScroll(): void {
 function syncActivity(): void {
   window.removeEventListener('cczj:route-scroll-container',bindScroll)
   if (active.value) {
+    unbindScroll()
     bindScroll()
     window.addEventListener('cczj:route-scroll-container',bindScroll)
   } else {

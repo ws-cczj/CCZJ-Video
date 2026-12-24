@@ -154,7 +154,7 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Method not allowed", 405)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/__cczj/resource/"), "/")

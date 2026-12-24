@@ -44,16 +44,17 @@ func NewService() *Service { return &Service{} }
 // Payload 是备份文件的全部内容。收藏/历史/元数据都以「标题+年份」而不是
 // 本机 global_id 的形式落盘，所以文件在别的机器、别的库上也能对上号。
 type Payload struct {
-	Kind      string               `json:"kind"`
-	Version   int                  `json:"version"`
-	Exported  string               `json:"exported"`
-	App       string               `json:"app"`
-	Settings  []db.BackupSetting   `json:"settings"`
-	Sources   []*model.Source      `json:"sources,omitempty"`
-	Videos    []db.BackupVideoMeta `json:"videos"`
-	Favorites []db.BackupFavorite  `json:"favorites"`
-	History   []db.BackupHistory   `json:"history"`
-	Reading   *db.BackupReading    `json:"reading,omitempty"`
+	SourceConfigs map[string]model.SourceArchiveConfig `json:"source_configs,omitempty"`
+	Kind          string                               `json:"kind"`
+	Version       int                                  `json:"version"`
+	Exported      string                               `json:"exported"`
+	App           string                               `json:"app"`
+	Settings      []db.BackupSetting                   `json:"settings"`
+	Sources       []*model.Source                      `json:"sources,omitempty"`
+	Videos        []db.BackupVideoMeta                 `json:"videos"`
+	Favorites     []db.BackupFavorite                  `json:"favorites"`
+	History       []db.BackupHistory                   `json:"history"`
+	Reading       *db.BackupReading                    `json:"reading,omitempty"`
 }
 
 // Result 是一次导入的逐类计数，界面按这些数字讲结果，不翻译后端文案。
@@ -75,13 +76,15 @@ type Result struct {
 // 版本和升级复位记账。把旧机器的那份盖过来，最坏情况会让升级/复位流程判断失误，
 // 那是会丢数据的一类错误。
 var machineLocalSettings = map[string]bool{
-	CCZJ.SettingWindowWidth:      true,
-	CCZJ.SettingWindowHeight:     true,
-	"window_size_key":            true,
-	CCZJ.SettingLastStartVersion: true,
-	"database_reset_version":     true,
-	"database_reset_generation":  true,
-	CCZJ.SettingScheduleLastExit: true,
+	CCZJ.SettingPendingInstall:    true,
+	CCZJ.SettingDownloadDirectory: true,
+	CCZJ.SettingWindowWidth:       true,
+	CCZJ.SettingWindowHeight:      true,
+	"window_size_key":             true,
+	CCZJ.SettingLastStartVersion:  true,
+	"database_reset_version":      true,
+	"database_reset_generation":   true,
+	CCZJ.SettingScheduleLastExit:  true,
 	// 旧数据目录的记账（已迁移/已合并、发生在哪天）说的是这台机器上的库搬到哪儿了。
 	// 跟着备份走到另一台机器，就会把那边还没找回来的旧库判成「已经处理过」。
 	CCZJ.SettingLegacyStatus: true,
@@ -110,7 +113,13 @@ func (s *Service) buildPayloadContext(ctx context.Context, dataDir string) (Payl
 			settings = append(settings, setting)
 		}
 	}
-	return Payload{Kind: payloadKind, Version: payloadVersion, Exported: time.Now().Format(time.RFC3339), App: filepath.Base(dataDir), Settings: settings, Sources: snapshot.Sources, Videos: snapshot.Videos, Favorites: snapshot.Favorites, History: snapshot.History, Reading: snapshot.Reading}, nil
+	configs := make(map[string]model.SourceArchiveConfig)
+	for _, src := range snapshot.Sources {
+		if src != nil && (src.AdvConfigRaw != "" || src.ScheduleCfgRaw != "") {
+			configs[src.SourceKey] = src.ArchiveConfig()
+		}
+	}
+	return Payload{SourceConfigs: configs, Kind: payloadKind, Version: payloadVersion, Exported: time.Now().Format(time.RFC3339), App: filepath.Base(dataDir), Settings: settings, Sources: snapshot.Sources, Videos: snapshot.Videos, Favorites: snapshot.Favorites, History: snapshot.History, Reading: snapshot.Reading}, nil
 }
 
 // Export writes the full backup as a Brotli-compressed JSON file. An empty
@@ -176,9 +185,6 @@ func (s *Service) destinationPath(dataDir, destination string) (string, error) {
 	return destination, nil
 }
 
-func writeCompressed(path string, encoded []byte) error {
-	return writeCompressedContext(context.Background(), path, encoded)
-}
 func writeCompressedContext(ctx context.Context, path string, encoded []byte) error {
 	return apperror.Wrap(apperror.Storage, files.WriteAtomic(ctx, path, func(writer io.Writer) error { return compressBackup(writer, encoded) }), "write backup file")
 }
@@ -246,6 +252,18 @@ func (s *Service) ImportContext(ctx context.Context, payload Payload, origin str
 	}
 	if err := checkItemLimit(payload); err != nil {
 		return Result{}, err
+	}
+	for i, src := range payload.Sources {
+		if src == nil {
+			continue
+		}
+		if c, ok := payload.SourceConfigs[src.SourceKey]; ok {
+			copy := *src
+			if err := c.Restore(&copy); err != nil {
+				return Result{}, err
+			}
+			payload.Sources[i] = &copy
+		}
 	}
 	var result Result
 	change := db.CatalogChange{}
@@ -345,12 +363,15 @@ func (s *Service) mergeSettings(writer *db.BackupWriter, settings []db.BackupSet
 			continue
 		}
 		if key == CCZJ.SettingDefaultSource && strings.TrimSpace(setting.Value) != "" {
-			if _, err := writer.Source(setting.Value); err != nil {
+			if selected, err := writer.Source(setting.Value); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					result.SettingsSkipped++
 					continue
 				}
 				return err
+			} else if selected.GetKind() != model.SourceKindVideo {
+				result.SettingsSkipped++
+				continue
 			}
 		}
 		existing, err := writer.Setting(key)

@@ -39,6 +39,30 @@ func SearchSource(sourceKey string, keyword string, page int, pageSize int) (*Se
 func SearchSourceContext(ctx context.Context, sourceKey, keyword string, page, pageSize int, requestID string) (*SearchSourceResult, error) {
 	return NewService().SearchContext(ctx, sourceKey, keyword, page, pageSize, requestID)
 }
+
+// SearchCatalogContext pages the selected video source's collected matches
+// without refetching the remote candidate batch.
+func (s *Service) SearchCatalogContext(ctx context.Context, sourceKey, keyword string, excluded []string, offset, limit int) (*SearchSourceResult, error) {
+	if offset < 0 || limit < 0 || limit > 100 || len(excluded) > 100 || strings.TrimSpace(keyword) == "" {
+		return nil, apperror.New(apperror.Validation, "搜索参数无效")
+	}
+	src, err := db.GetSourceByKeyContext(ctx, sourceKey)
+	if err != nil {
+		return nil, apperror.Wrap(apperror.NotFound, err, "获取源失败")
+	}
+	if src.GetKind() != model.SourceKindVideo {
+		return nil, apperror.New(apperror.Unsupported, "视频搜索只支持视频采集源")
+	}
+	videos, total, err := db.SearchCatalogTitlePage(ctx, sourceKey, keyword, excluded, offset, limit)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, apperror.Wrap(apperror.Storage, err, "搜索已采集视频失败")
+	}
+	return &SearchSourceResult{Total: total, Videos: videos, From: sourceKey, Keyword: keyword}, nil
+}
+
 func (s *Service) SearchContext(ctx context.Context, sourceKey, keyword string, page, pageSize int, requestID string) (*SearchSourceResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -70,42 +94,60 @@ func (s *Service) SearchContext(ctx context.Context, sourceKey, keyword string, 
 		"source_config_sha256": applog.Fingerprint([]byte(src.ApiUrl + "\x00" + src.StrategyConfig + "\x00" + src.AdvConfigRaw))})
 	operation.Stage(ctx, "source_loaded", nil)
 
-	// Emit: 开始搜索
-	emit := func(payload map[string]interface{}) {
+	emit := func(stage string, current, total int) {
 		if s.publish != nil && ctx.Err() == nil {
-			payload["requestId"] = requestID
-			payload["source_key"] = sourceKey
-			payload["keyword"] = keyword
-			payload["page"] = page
+			payload := map[string]interface{}{
+				"requestId": requestID, "source_key": sourceKey, "keyword": keyword, "page": page,
+				"stage": stage, "current": current, "total": total, "message": "",
+			}
+			switch stage {
+			case "fetching_list":
+				payload["message"] = "正在从源站获取搜索结果..."
+			case "done":
+				payload["message"] = "搜索完成"
+			}
 			s.publish("search:progress", payload)
 		}
 	}
-	emit(map[string]interface{}{
-		"stage":   "fetching_list",
-		"message": "正在从源站获取搜索结果...",
-		"current": 0,
-		"total":   0,
-	})
 
 	strategy := collect.CreateStrategyFromSource(src)
 	if strategy == nil {
 		return nil, apperror.New(apperror.Unsupported, "源站策略不可用")
 	}
 	ctx = operation.WithFields(ctx, applog.Fields{"strategy": strategy.GetStrategyName()})
-	p, err := collect.FetchSearchPageContext(ctx, strategy, keyword, page)
+	requestedLimit := 0
+	if requestID != "" {
+		requestedLimit = pageSize
+	}
+	p, err := collect.FetchSearchPreview(ctx, strategy, keyword, page, requestedLimit, emit)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if requestID != "" && page == 1 && collect.IsSearchUnsupported(err) {
+			operation.Stage(ctx, "catalog_search_fallback", applog.Fields{"reason": apperror.Diagnostic(err)})
+			return &SearchSourceResult{
+				Limited: true, Page: 1, PageCount: 1, PageSize: pageSize,
+				Videos: []*model.Video{}, From: sourceKey, Keyword: keyword,
+			}, nil
 		}
 		return nil, apperror.Wrap(apperror.Unavailable, err, "源站搜索失败")
 	}
 	if p == nil {
 		return nil, apperror.New(apperror.Corrupt, "源站搜索未返回有效结果")
 	}
+	if requestID != "" && page == 1 && len(p.List) == 0 && p.Total.Int() <= 0 && p.Pagecount.Int() <= 1 {
+		p.SearchLimited = true
+	}
 
+	pageCount, remotePageSize := p.SearchPagination(page, pageSize)
 	rawCount := len(p.List)
-	selection, err := db.SelectSourceCollectVideos(sourceKey, p.List)
+	emit("filtering_results", 0, 0)
+	selection, err := db.SelectSourceCollectVideosContext(ctx, sourceKey, p.List)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, apperror.Wrap(apperror.Storage, err, "读取禁用类型失败")
 	}
 	p.List = selection.Videos
@@ -120,8 +162,12 @@ func (s *Service) SearchContext(ctx context.Context, sourceKey, keyword string, 
 			ids = append(ids, v.VodId.String())
 		}
 	}
-	cached, err := db.ExistingCatalogVodIDs(sourceKey, ids)
+	emit("checking_catalog", 0, 0)
+	cached, err := db.ExistingCatalogVodIDsContext(ctx, sourceKey, ids)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		applog.WarnFields("source search membership unavailable", operation.Fields(ctx, applog.Fields{"error": err}))
 	}
 	for _, v := range p.List {
@@ -132,21 +178,18 @@ func (s *Service) SearchContext(ctx context.Context, sourceKey, keyword string, 
 		v.VodContent, v.VodActor, v.VodDirector = "", "", ""
 		v.VodPlayUrl, v.VodDownUrl, v.VodPlayFrom = "", "", ""
 	}
-	emit(map[string]interface{}{
-		"stage":   "done",
-		"message": "搜索完成",
-		"current": len(p.List),
-		"total":   len(p.List),
-	})
+	emit("done", len(p.List), len(p.List))
 
-	// 返回结果（不入库），分页元数据来自源站
-	pageCount := p.Pagecount.Int()
-	if pageCount <= 0 && p.Total.Int() > 0 {
-		pageCount = (p.Total.Int() + pageSize - 1) / pageSize
-	}
 	total := p.Total.Int()
+	if p.SearchLimited {
+		total = len(p.List)
+	}
 	if total < len(p.List) {
 		total = len(p.List)
+	}
+	responsePageSize := pageSize
+	if requestedLimit > 0 {
+		responsePageSize = remotePageSize
 	}
 
 	return &SearchSourceResult{
@@ -156,7 +199,7 @@ func (s *Service) SearchContext(ctx context.Context, sourceKey, keyword string, 
 		Total:             total,
 		Page:              page,
 		PageCount:         pageCount,
-		PageSize:          pageSize,
+		PageSize:          responsePageSize,
 		Videos:            p.List,
 		From:              sourceKey,
 		Keyword:           keyword,

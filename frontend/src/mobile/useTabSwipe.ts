@@ -2,10 +2,10 @@ import { useRoute } from 'vue-router'
 import { onScopeDispose } from 'vue'
 import { primaryTabs } from './routeMotion'
 
-export function useTabSwipe(enabled: () => boolean, presentation: { preview: (path: string, edge: number) => void; move: (distance: number) => void; settle: (path?: string) => Promise<void> }) {
+export function useTabSwipe(enabled: () => boolean, presentation: { preview: (path: string, edge: number, width: number) => void; move: (distance: number) => void; settle: (path?: string) => Promise<void> }) {
   const route = useRoute()
   let lastDistance = 0
-  let start: { x: number; y: number; width: number; path: string; target: string; locked: boolean } | undefined
+  let start: { x: number; y: number; width: number; path: string; target: string; locked: boolean; previewed?: boolean; element: Element; scene: Element | null; group: string[]; index: number } | undefined
   let gestureSurface: EventTarget | null = null
   function releaseMove(): void {
     gestureSurface?.removeEventListener('touchmove', touchMove as EventListener)
@@ -22,25 +22,17 @@ export function useTabSwipe(enabled: () => boolean, presentation: { preview: (pa
   }
   function touchStart(event: TouchEvent): void {
     cancel(); suppressUntil = 0; lastDistance = 0
-    if (settling || !enabled() || event.touches.length !== 1 || route.query.group || Array.from(document.querySelectorAll('[role="dialog"]')).some(el => el.getBoundingClientRect().width > 0)) return
+    if (settling || !enabled() || event.touches.length !== 1 || route.query.group) return
     const group = primaryTabs.find(tabs => tabs.includes(route.path))
-    if (!group) return
-    const element = event.target as HTMLElement
-    const nav = element.closest('nav')?.querySelector('a[href]') && element.closest('nav')
-    if (!nav) {
-      if (element.closest('input,textarea,select,[role="slider"],.select-dropdown,.carousel,[data-cczj-no-tab-swipe]')) return
-      const scene = element.closest('[data-route-active="true"]')
-      if (!scene || scene.querySelector('[data-cczj-editing="true"]')) return
-      // Horizontal lists own their drag, including filter and folder strips.
-      for (let node: HTMLElement | null = element; node && node !== scene; node = node.parentElement) {
-        if (node.scrollWidth > node.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollHeight <= node.clientHeight + 2) return
-      }
-    }
+    if (!group || !(event.target instanceof Element)) return
+    const element = event.target
+    const navigation = element.closest('nav')?.querySelector('a[href]')
+    const scene = navigation ? null : element.closest('[data-route-active="true"]')
+    if (!scene && !navigation) return
+    if (scene && element.closest('input,textarea,select,[role="slider"],.select-dropdown,.carousel,[data-cczj-no-tab-swipe]')) return
     const touch = event.touches[0]
-    const width = innerWidth
-    // Preserve Android's edge Back gesture.
-    if (touch.clientX < 20 || touch.clientX > width - 20) return
-    start = { x: touch.clientX, y: touch.clientY, width, path: route.fullPath, target: '', locked: false }
+    if (touch.clientX < 20) return
+    start = { x: touch.clientX, y: touch.clientY, width: 0, path: route.fullPath, target: '', locked: false, element, scene, group, index: group.indexOf(route.path) }
     sampleX = touch.clientX; sampleAt = performance.now(); velocity = 0
     // Only a possible tab gesture needs a cancellable listener. Release it as
     // soon as vertical intent wins, so continued scrolling stays on Chromium's
@@ -53,16 +45,37 @@ export function useTabSwipe(enabled: () => boolean, presentation: { preview: (pa
     if (event.touches.length !== 1 || start.path !== route.fullPath) { cancel(); return }
     const dx = event.touches[0].clientX-start.x, dy = event.touches[0].clientY-start.y
     if (!start.locked && Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { cancel(); return }
-    if (!start.locked && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)*1.5) start.locked = true
+    if (!start.locked && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)*1.5) {
+      // Layout is only needed when horizontal intent wins. Taps and vertical
+      // scrolling never measure a dialog or the target's scroll ancestors.
+      const { element, scene } = start
+      start.width = innerWidth
+      if (start.x > start.width - 20 || !element.isConnected ||
+          scene?.querySelector('[data-cczj-editing="true"]') ||
+          Array.from(document.querySelectorAll('[role="dialog"]')).some(el => el.getBoundingClientRect().width > 0)) {
+        cancel(); return
+      }
+      if (scene) {
+        for (let node: Element | null = element; node && node !== scene; node = node.parentElement) {
+          if (node.scrollWidth > node.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollHeight <= node.clientHeight + 2) {
+            cancel(); return
+          }
+        }
+      }
+      start.locked = true
+    }
     if (!start.locked) return
     lastDistance = dx
     const now = performance.now(), elapsed = now - sampleAt
     if (elapsed > 0) velocity = (event.touches[0].clientX - sampleX) / elapsed
     sampleX = event.touches[0].clientX; sampleAt = now
     if (event.cancelable) event.preventDefault()
-    const group = primaryTabs.find(tabs => tabs.includes(route.path))!
-    start.target = group[group.indexOf(route.path)+(dx < 0 ? 1 : -1)] || ''
-    presentation.preview(start.target, dx < 0 ? 1 : -1)
+    const target = start.group[start.index + (dx < 0 ? 1 : -1)] || ''
+    if (start.target !== target || !start.previewed) {
+      start.target = target
+      start.previewed = true
+      presentation.preview(target, dx < 0 ? 1 : -1, start.width)
+    }
     presentation.move(start.target ? Math.max(-start.width, Math.min(start.width, dx)) : Math.max(-28, Math.min(28, dx*.18)))
   }
   function touchEnd(): void {

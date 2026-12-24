@@ -57,8 +57,8 @@ type Service struct {
 	pageReads      *workflight.Group[*ChapterPages]
 	sourceReads    *workflight.Group[*NovelBookSourceCache]
 	trendReads     *workflight.Group[*ComicTrendPage]
-	pageMu         sync.Mutex
-	pageEpoch      uint64
+	contentMu      sync.Mutex
+	contentReads   map[string]*contentRead
 	tocMu          sync.Mutex
 	tocAttempts    map[int]time.Time
 	catalogMu      sync.Mutex
@@ -434,14 +434,13 @@ func (s *Service) searchSourcePage(ctx context.Context, kind model.SourceKind, s
 		sourceID = sourceQualityID(string(kind), source.ApiUrl, source.StrategyConfig)
 		if last := health[sourceID]; last.RetryAfter > time.Now().Unix() &&
 			(state.Version == "" || state.Version == sourceRevision(source)) {
-			switch last.ErrorCode {
-			case string(apperror.Timeout), string(apperror.RateLimited), string(apperror.Unavailable), "SOURCE_GONE":
-				result.ErrorCode = last.ErrorCode
-				result.ErrorMessage = "来源暂缓查询，冷却结束后可重新搜索"
-				return result
-			}
+			result.ErrorCode = last.ErrorCode
+			result.ErrorMessage = "来源暂缓查询，冷却结束后可重新搜索"
+			return result
 		}
 	}
+	started := time.Now().UnixNano()
+	serverWait := 0
 	defer func() {
 		// User cancellation, local storage errors and stale cursors say nothing
 		// about upstream health. A per-source deadline is an actual failed attempt.
@@ -452,11 +451,11 @@ func (s *Service) searchSourcePage(ctx context.Context, kind model.SourceKind, s
 		case string(apperror.Cancelled), string(apperror.Storage), string(apperror.Conflict):
 			return
 		}
-		if err := db.RecordReadingSearchHealth(requestCtx, kind, sourceID, result.ErrorCode); err != nil {
+		if err := db.RecordReadingAttempt(requestCtx, kind, sourceID, result.ErrorCode, started, serverWait); err != nil {
 			applog.Warn("[Library] 保存搜索实测失败: %v", err)
 		}
 		if result.ErrorCode == "SOURCE_GONE" {
-			if err := db.PauseMissingReadingSource(requestCtx, source.SourceKey, source.StrategyConfig); err != nil {
+			if err := db.PauseMissingReadingSource(requestCtx, source.SourceKey, source.StrategyConfig, sourceID); err != nil {
 				applog.Warn("[Library] 停用失效搜索源失败: %v", err)
 			}
 		}
@@ -472,6 +471,7 @@ func (s *Service) searchSourcePage(ctx context.Context, kind model.SourceKind, s
 	}
 	found, err := resolved.pipeline.Search(ctx, resolved.source.ApiUrl, keyword, state.Page, state.URL)
 	if err != nil {
+		serverWait = apperror.Public(err).RetryAfterSeconds
 		result.ErrorCode, result.ErrorMessage = splitError(err)
 		var missing *provider.EndpointMissingError
 		if state.Page == 1 && state.URL == "" && errors.As(err, &missing) {

@@ -67,7 +67,7 @@ func (s *Service) ProbePlayLines(ctx context.Context, req PlayLineSpeedReq) ([]*
 	}
 	err = parallel.Each(ctx, len(lines), 2, func(ctx context.Context, i int) error {
 		ep := pickProbeEpisode(lines[i], req.EpNum)
-		if ep == nil {
+		if ep == nil || req.EpNum > 0 && ep.EpNum != req.EpNum {
 			return nil
 		}
 		quality, probeErr := proxy.ProbePlaylistQuality(ctx, ep.EpUrl)

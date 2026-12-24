@@ -39,10 +39,6 @@ func (a *App) SetSetting(key, value string) error {
 	return err
 }
 
-func (a *App) setSetting(key, value string) error {
-	return a.setSettingContext(context.Background(), key, value)
-}
-
 func (a *App) setSettingContext(ctx context.Context, key, value string) error {
 	if key == applicationModeKey {
 		return a.switchApplicationMode(value)

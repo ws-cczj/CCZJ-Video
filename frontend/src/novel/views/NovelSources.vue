@@ -9,7 +9,7 @@ import Icon from '../../components/Icon.vue'
 import { Button, Select, Spinner } from '../../components/ui'
 
 const { t }=useI18n()
-const { query,rows,status,error,data,changing,actionError,toggle,retry,run,stateLabel,inspection,inspecting,inspect,cancelInspection }=useBuiltinSources('novel')
+const { query,rows,status,error,data,changing,actionError,toggle,retry,run,now,stateLabel,inspection,inspecting,inspect,cancelInspection }=useBuiltinSources('novel')
 const section=ref<string|number>('active'),capability=ref<string|number>('all'),linkError=ref('')
 const sections=computed(()=>['all','active','reserve','attention'].map(value=>({value,label:t(`sourceSupply.sections.${value}`,{count:rows.value.filter(row=>value==='all'||row.section===value).length})})))
 const capabilities=computed(()=>['all','discover','content'].map(value=>({value,label:t(`sourceSupply.filters.${value}`)})))
@@ -38,7 +38,7 @@ async function open(url:string):Promise<void>{linkError.value='';try{await openE
     <ol v-if="data" class="source-ledger">
       <li v-for="row in visible" :key="row.sourceKey">
         <div class="source-row-heading cczj-flex cczj-items-center cczj-justify-between cczj-gap-6"><div class="cczj-min-w-0"><h2>{{ row.name }}</h2><span class="source-score">{{ t(row.score>=0?'sourceRouting.novelScore':'sourceSupply.unscored',{score:row.score}) }}</span><small>{{ t(`sourceSupply.supply.${row.supply}`) }} · {{ row.family }}</small></div><Button variant="text" :aria-label="t(row.enabled?'sourceRouting.pause':'sourceRouting.enable',{name:row.name})" :aria-pressed="row.enabled" :disabled="!!changing || row.state==='source_unavailable'" @click="toggle(row)"><Icon :name="row.enabled?'check':'plus'" :size="16"/>{{ t(row.enabled?'sourceRouting.enabled':'sourceRouting.paused') }}</Button></div>
-        <p>{{ t(stateLabel(row)) }}<span v-if="!row.enabled"> · {{ t('sourceRouting.paused') }}</span></p>
+        <p>{{ t(stateLabel(row)) }}<small v-if="row.searchRetryAt>now"> · {{ t('sourceRouting.searchWait',{time:new Date(row.searchRetryAt*1000).toLocaleString()}) }}</small><small v-else-if="row.searchState && row.searchState!==row.state"> · {{ t(stateLabel({...row,state:row.searchState})) }}</small><small v-if="row.checkRetryAt>now"> · {{ t('sourceRouting.checkWait',{time:new Date(row.checkRetryAt*1000).toLocaleString()}) }}</small><span v-if="!row.enabled"> · {{ t('sourceRouting.paused') }}</span></p>
         <p v-if="row.reading?.checkedAt">{{ t('sourceSupply.chapterCounts',{readable:row.reading.readable,restricted:row.reading.restricted,failed:row.reading.failed+row.reading.warnings}) }} · {{ time(row.reading.checkedAt) }}</p>
         <details class="source-details"><summary>{{ t('sourceSupply.details') }}</summary><div class="source-detail-body">
           <p>{{ t('sourceSupply.capabilities') }}：{{ row.capabilities.map(value=>t(`sourceSupply.capabilitiesList.${value}`)).join(' · ')||t('sourceSupply.invalidConfig') }}</p>

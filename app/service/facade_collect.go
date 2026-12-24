@@ -90,6 +90,14 @@ func (a *App) SearchSourceRequest(ctx context.Context, sourceKey, keyword string
 	})
 }
 
+// SearchSourceCatalog continues the results using the selected source's
+// collected catalog. IDs already returned by the remote preview are excluded.
+func (a *App) SearchSourceCatalog(ctx context.Context, sourceKey, keyword string, excluded []string, offset, limit int) (*sourceservice.SearchSourceResult, error) {
+	return runRequest(a, ctx, "video.SearchSourceCatalog", func(ctx context.Context) (*sourceservice.SearchSourceResult, error) {
+		return a.sources.SearchCatalogContext(ctx, sourceKey, keyword, excluded, offset, limit)
+	})
+}
+
 // ImportSourceVideos stores catalog projections of explicitly selected videos.
 // The domain validates video-source ownership and returns the accepted count.
 func (a *App) ImportSourceVideos(ctx context.Context, sourceKey string, videos []*model.Video) (int, error) {

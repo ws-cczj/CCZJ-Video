@@ -1,9 +1,11 @@
 package collection
 
 import (
+	"cczjVideo/app/apperror"
 	CCZJ "cczjVideo/app/cczj"
 	sourceservice "cczjVideo/app/source"
 	"context"
+	"errors"
 
 	"cczjVideo/app/collect"
 	"cczjVideo/app/db"
@@ -89,7 +91,7 @@ func OutcomeFromRun(stats *collect.RunStats, err error) RunOutcome {
 //
 // 用户手动停止直接跳过：按下停止不代表源有问题，记进去会把一个好源冤枉成坏的。
 func RecordCollectHealth(sourceKey string, outcome RunOutcome, err error) {
-	if outcome.Stopped {
+	if outcome.Stopped || errors.Is(err, context.Canceled) || apperror.Is(err, apperror.Cancelled) {
 		return
 	}
 	ok, problem := classifyCollectRun(outcome, err)

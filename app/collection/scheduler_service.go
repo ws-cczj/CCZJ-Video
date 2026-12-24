@@ -105,6 +105,7 @@ func (s *SchedulerService) Trigger(ctx context.Context, sourceKey, mode string, 
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	var keys []string
 	if sourceKey != "" {
 		row, err := db.GetSourceByKeyContext(ctx, sourceKey)
 		if err != nil {
@@ -112,6 +113,21 @@ func (s *SchedulerService) Trigger(ctx context.Context, sourceKey, mode string, 
 		}
 		if row.GetKind() != model.SourceKindVideo {
 			return false, apperror.New(apperror.Unsupported, "采集只支持视频源")
+		}
+		if row.Enabled != 1 {
+			return false, apperror.New(apperror.Conflict, "来源已停用")
+		}
+		keys = []string{sourceKey}
+	} else {
+		rows, err := db.GetEnabledSourcesByKindContext(ctx, model.SourceKindVideo)
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			keys = append(keys, row.SourceKey)
+		}
+		if len(keys) == 0 {
+			return false, apperror.New(apperror.Unavailable, "没有启用的视频源")
 		}
 	}
 	s.mu.Lock()
@@ -127,11 +143,12 @@ func (s *SchedulerService) Trigger(ctx context.Context, sourceKey, mode string, 
 	if collectMode != model.CollectModeFull && collectMode != model.CollectModeIncremental && collectMode != model.CollectModeOnce {
 		return false, apperror.New(apperror.Validation, "采集模式无效")
 	}
-	if sourceKey != "" {
-		scheduler.TriggerOne(sourceKey, collectMode, hours)
-		return true, nil
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-	scheduler.TriggerNow()
+	if scheduler == nil || !scheduler.startManual(s.active, keys, collectMode, hours) {
+		return false, apperror.New(apperror.Conflict, "采集任务正在运行或已停止接收请求")
+	}
 	return true, nil
 }
 
@@ -146,8 +163,11 @@ func (s *SchedulerService) SetSourceSchedule(ctx context.Context, req SourceSche
 	}
 
 	interval := req.IntervalMin
-	if interval < 1 {
-		interval = 1
+	if req.Enabled && (interval < 5 || interval > 1440 || (req.Mode != "full" && req.Mode != "incremental")) {
+		return apperror.New(apperror.Validation, "请选择采集模式并设置 5 到 1440 分钟的间隔")
+	}
+	if !req.Enabled {
+		interval = max(5, min(1440, interval))
 	}
 	source.SetScheduleConfig(&model.ScheduleConfig{
 		Enabled:     req.Enabled,

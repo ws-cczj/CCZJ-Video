@@ -77,18 +77,23 @@ let pageRefresh:ReturnType<typeof refreshChapterPages>|null=null
 async function retryPage(index:number):Promise<void>{
   if(!data.value||pageRefresh)return
   prefetch.clear()
-  const chapterId=data.value.chapter.id,at=page.value,within=offset.value
-  session.invalidate(data.value.cacheIdentity)
+  const chapterId=data.value.chapter.id,identity=data.value.cacheIdentity
+  session.invalidate(identity)
   const request=refreshChapterPages(chapterId);pageRefresh=request
   try{
     const refreshed=await request
-    if(disposed||data.value?.chapter.id!==chapterId)return
-    data.value={...data.value,pages:refreshed.pages.filter((row):row is NonNullable<typeof row>=>!!row),fromCache:false,warnings:refreshed.warnings}
+    if(disposed||pageRefresh!==request||data.value?.chapter.id!==chapterId||data.value.cacheIdentity!==identity)return
+    const pages=session.remember(identity,refreshed)
+    if(!pages.length){notify(t('comic.reader.noPages'));return}
+    const at=page.value,within=offset.value
+    data.value={...data.value,pages,ratios:[],fromCache:false,warnings:[...(refreshed.warnings??[])]}
     panels=[]
     pager.reset(data.value.pages.length,at);page.value=pager.current.value;offset.value=within
-    await nextTick();if(!disposed)seek(page.value,within)
+    await nextTick()
+    if(disposed||pageRefresh!==request)return
+    seek(page.value,within)
     pager.retry(index)
-  }catch(raw){if(!disposed)notify(normalizeApiError(raw).message)}finally{if(pageRefresh===request)pageRefresh=null}
+  }catch(raw){if(!disposed&&pageRefresh===request)notify(normalizeApiError(raw).message)}finally{if(pageRefresh===request)pageRefresh=null}
 }
 
 let pinEnd=false
@@ -331,7 +336,7 @@ watch(sheet,value=>{if(value==='chapters'&&!directoryLoaded.value)void loadDirec
 watch(()=>[route.params.seriesId,route.params.episode,route.query.episodeRemoteId],()=>{
  save();cancelBackground();ready=false;sheet.value=''
  void pageRefresh?.cancel();pageRefresh=null;void tocRequest?.cancel();tocRequest=null;directoryLoading.value=false
- if(data.value?.item.id!==itemId.value){directory.value=[];directoryLoaded.value=false;contextChecked=0}
+ if(data.value?.item.id!==itemId.value){session.clear();directory.value=[];directoryLoaded.value=false;contextChecked=0}
  // run() synchronously takes a matching buffer before we cancel the unused one.
  void run();prefetch.clear()
 },{immediate:true})

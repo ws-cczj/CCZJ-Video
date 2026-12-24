@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted } from 'vue'
+import { defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import BackToTop from '../components/BackToTop.vue'
 import { useDownloadStore } from '../stores/download'
 import { presentationProfile } from '../platform/presentation'
@@ -11,6 +11,7 @@ const shell = defineAsyncComponent(profile.ui === 'mobile'
   : () => import('./DesktopVideoShell.vue'))
 const downloads = useDownloadStore()
 onMounted(() => { void downloads.init() })
+onBeforeUnmount(downloads.cleanup)
 </script>
 <template>
   <component :is="shell" />

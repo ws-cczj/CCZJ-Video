@@ -59,7 +59,7 @@ func (p *bahamutProvider) detail(ctx context.Context, id string) (map[string]any
 	data := obj(root["data"])
 	video, anime := obj(data["video"]), obj(data["anime"])
 	if text(video["videoSn"]) != id || !decimalID.MatchString(text(video["animeSn"])) || text(video["animeSn"]) != text(anime["animeSn"]) {
-		return nil, nil, schemaError(fmt.Errorf("Bahamut video identity does not match"))
+		return nil, nil, schemaError(fmt.Errorf("unexpected Bahamut video identity"))
 	}
 	return video, anime, nil
 }

@@ -405,6 +405,10 @@ func (r *catalogIdentityResolver) upsertVideo(exec sqlx.Ext, video *model.Video)
 // an active catalog row for the source. Search handlers call it before caching
 // their own hits so the UI can flag results the user previously brought in.
 func ExistingCatalogVodIDs(sourceKey string, vodIDs []string) (map[string]bool, error) {
+	return ExistingCatalogVodIDsContext(context.Background(), sourceKey, vodIDs)
+}
+
+func ExistingCatalogVodIDsContext(ctx context.Context, sourceKey string, vodIDs []string) (map[string]bool, error) {
 	existing := make(map[string]bool, len(vodIDs))
 	args := make([]any, 0, len(vodIDs)+1)
 	args = append(args, sourceKey)
@@ -422,7 +426,7 @@ func ExistingCatalogVodIDs(sourceKey string, vodIDs []string) (map[string]bool, 
 	}
 	q := `SELECT source_vod_id FROM source_videos WHERE source_key=? AND lifecycle_state='active' AND source_vod_id IN (` + strings.Join(marks, ",") + `)`
 	var found []string
-	if err := ReadDB().Select(&found, q, args...); err != nil {
+	if err := ReadDB().SelectContext(ctx, &found, q, args...); err != nil {
 		return nil, err
 	}
 	for _, id := range found {
@@ -451,13 +455,7 @@ func SearchCatalogByTitleContext(ctx context.Context, sourceKey, keyword string,
 	}
 	out := make([]*model.Video, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, &model.Video{
-			VodId: model.FlexibleString(r.SourceVodID), GlobalId: r.GlobalID,
-			TypeId: model.FlexibleString(r.SourceTypeID), TypeName: r.TypeName,
-			VodName: r.VodName, VodPic: r.VodPic, VodRemarks: r.VodRemarks,
-			VodYear: r.VodYear, VodArea: r.VodArea, VodTime: r.VodTime,
-			InCatalog: true,
-		})
+		out = append(out, r.video())
 	}
 	return out, nil
 }
@@ -473,6 +471,15 @@ type catalogTitleRow struct {
 	VodArea      string `db:"vod_area"`
 	VodTime      string `db:"vod_time"`
 	GlobalID     int64  `db:"global_id"`
+}
+
+func (r catalogTitleRow) video() *model.Video {
+	return &model.Video{
+		VodId: model.FlexibleString(r.SourceVodID), GlobalId: r.GlobalID,
+		TypeId: model.FlexibleString(r.SourceTypeID), TypeName: r.TypeName,
+		VodName: r.VodName, VodPic: r.VodPic, VodRemarks: r.VodRemarks,
+		VodYear: r.VodYear, VodArea: r.VodArea, VodTime: r.VodTime, InCatalog: true,
+	}
 }
 
 func GetCatalogItem(sourceKey, vodID string) (*CatalogItem, error) {

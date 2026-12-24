@@ -1,7 +1,12 @@
 <script setup lang="ts">
+import { isAndroidRuntime } from '../api/runtime'
 import CczjMobileEditActions from '../mobile/CczjMobileEditActions.vue'
 defineOptions({ name: 'History' })
-import { ref, onMounted, onActivated, onDeactivated, computed } from 'vue'
+import { ref, watch, onScopeDispose, computed } from 'vue'
+import { createRequestScope } from '../api/requestScope'
+import { createSceneSettledTask } from '../motion/sceneTasks'
+import { useViewActivity } from '../composables/useViewActivity'
+import { useGeneration } from '../composables/useGeneration'
 import { tr } from '../locales'
 import { useRouter } from 'vue-router'
 import { GetRecentHistory, DeleteHistoryByVideo, ClearAllHistory, normalizeApiError } from '../api/app'
@@ -35,60 +40,63 @@ const batchRemoving = ref(false)
 // 往后扩一格再整表重取，而不是 offset 翻页 —— 历史按时间倒序，扩窗口等价于翻页。
 const HISTORY_PAGE = 100
 const historyLimit = ref(HISTORY_PAGE)
-// 库里正好凑满一窗时，"还有更早的"是猜的：扩窗后拿不到新记录就得承认到头了，
-// 否则「加载更多」会变成一个永远点不动的哑按钮。
-const historyExhausted = ref(false)
+const hasMoreHistory = ref(false)
+const loadFailed = ref(false)
+const historyRequests = createRequestScope()
+const historyGeneration = useGeneration()
+let posterReads: AbortController | undefined
 
-// 上一次取满了一整窗，说明库里可能还有更早的记录没显示。
-const hasMoreHistory = computed(() => !historyExhausted.value && history.value.length >= historyLimit.value)
+function cancelHistoryRead(): void {
+  posterReads?.abort()
+  historyGeneration.invalidate()
+  historyRequests.cancel()
+  loadingPoster.value.clear()
+  loading.value = loadingMore.value = false
+}
 
-async function reloadHistory(): Promise<void> {
+async function reloadHistory(more = false): Promise<void> {
+  if (!historyActive.value) return
+  cancelHistoryRead()
+  const generation = historyGeneration.begin()
+  const limit = historyLimit.value + (more ? HISTORY_PAGE : 0)
   loading.value = true
-  historyExhausted.value = false
+  loadingMore.value = more
+  loadFailed.value = false
   try {
-    const result = await GetRecentHistory(historyLimit.value)
-    history.value = Array.isArray(result) ? (result as HistoryItem[]) : []
+    // 多取一条判断是否还有下一页，只有成功后才提交窗口大小。
+    const result = await historyRequests.run(() => GetRecentHistory(limit + 1))
+    if (!historyGeneration.isCurrent(generation)) return
+    const rows = Array.isArray(result) ? result.filter(row => row !== null) : []
+    history.value = rows.length > limit ? rows.slice(0, limit) : rows
+    historyLimit.value = limit
+    hasMoreHistory.value = rows.length > limit
+    void hydrateMissingPosters(generation)
   } catch (e) {
-    const err = normalizeApiError(e)
-    console.error('加载历史失败:', e)
-    errorStore.error(tr('history.loadFailed'), err.message, '', 'History')
+    if (!historyGeneration.isCurrent(generation)) return
+    loadFailed.value = true
+    errorStore.error(tr('history.loadFailed'), normalizeApiError(e).message, '', 'History')
   } finally {
-    loading.value = false
-  }
-  await hydrateMissingPosters()
-}
-
-async function loadMoreHistory(): Promise<void> {
-  if (loadingMore.value || loading.value || !hasMoreHistory.value) return
-  loadingMore.value = true
-  const prevLimit = historyLimit.value
-  historyLimit.value = prevLimit + HISTORY_PAGE
-  try {
-    await reloadHistory()
-  } finally {
-    // 扩窗后仍然取不到更多（例如取数失败）就把窗口收回去，
-    // 否则 hasMoreHistory 会一直为真，按钮永远点不完。
-    if (history.value.length <= prevLimit) {
-      historyLimit.value = prevLimit
-      historyExhausted.value = true
-    }
-    loadingMore.value = false
+    if (historyGeneration.isCurrent(generation)) loading.value = loadingMore.value = false
   }
 }
 
-let wasDeactivated = false
+function loadMoreHistory(): void {
+  if (!loading.value && hasMoreHistory.value && !batchRemoving.value) void reloadHistory(true)
+}
 
-onMounted(() => { reloadHistory() })
-
-// KeepAlive also activates right after mounting; loading only on a real return
-// avoids fetching the history twice.
-onActivated(() => {
-  if (!wasDeactivated) return
-  wasDeactivated = false
-  if (!manageMode.value) reloadHistory()
-})
-
-onDeactivated(() => { wasDeactivated = true })
+const historyActive = useViewActivity(undefined, 'committed')
+const returnRefresh = createSceneSettledTask(() => historyActive.value && !manageMode.value && !batchRemoving.value)
+watch(historyActive, active => {
+  if (!active) {
+    returnRefresh.cancel()
+    cancelHistoryRead()
+    return
+  }
+  if (manageMode.value || batchRemoving.value) return
+  if (mobile && history.value.length) void returnRefresh.schedule(() => reloadHistory())
+  else void reloadHistory()
+}, { immediate: true })
+onScopeDispose(cancelHistoryRead)
 
 const confirmStore = useConfirmStore()
 const { vHoldToEdit } = useHoldToEdit(mobile, manageMode, () => { selectedKeys.value = new Set() })
@@ -101,7 +109,7 @@ async function removeMobileHistory(item: HistoryItem): Promise<void> {
 /**
  * 对没有名称或封面的历史项，异步从详情接口补齐信息。
  */
-async function hydrateMissingPosters(): Promise<void> {
+async function hydrateMissingPosters(generation: number): Promise<void> {
   const limit = 8
   const toLoad: HistoryItem[] = []
   for (const h of dedupedHistory.value) {
@@ -112,23 +120,24 @@ async function hydrateMissingPosters(): Promise<void> {
     if (!hasName || !hasPic) toLoad.push(h)
     if (toLoad.length >= limit) break
   }
+  const owner = posterReads = new AbortController()
   for (const h of toLoad) {
+    if (!historyGeneration.isCurrent(generation)) return
     const key = `${h.source_key}:${h.vod_id}`
     if (loadingPoster.value.has(key)) continue
     loadingPoster.value.add(key)
     try {
-      await posterCache.ensureLoaded(h.source_key, h.vod_id)
+      await posterCache.ensureLoaded(h.source_key, h.vod_id, h, owner.signal)
     } finally {
-      loadingPoster.value.delete(key)
+      if (historyGeneration.isCurrent(generation)) loadingPoster.value.delete(key)
     }
   }
 }
 
-// 按整部影视聚合：同来源+同视频 → 只保留最近观看的那一集
+// GetRecentHistory 已按更新时间和行号倒序排列，首次出现的记录即最近观看的一集。
 const dedupedHistory = computed(() => {
   const seen = new Map<string, HistoryItem>()
-  const sorted = [...history.value].sort((a, b) => toTs(b.updated_at) - toTs(a.updated_at))
-  for (const h of sorted) {
+  for (const h of history.value) {
     const k = keyOf(h)
     if (!seen.has(k)) seen.set(k, h)
   }
@@ -145,13 +154,6 @@ const filteredHistory = computed(() => {
     return name.includes(kw) || src.includes(kw)
   })
 })
-
-function toTs(v?: string | number): number {
-  if (v == null) return 0
-  if (typeof v === 'number') return v
-  const n = new Date(v).getTime()
-  return isNaN(n) ? 0 : n
-}
 
 const groupedByDate = computed(() => {
   const groups: Record<string, HistoryItem[]> = {}
@@ -173,7 +175,7 @@ const allKeys = computed(() => filteredHistory.value.map(keyOf))
 const allSelected = computed(() => allKeys.value.length > 0 && allKeys.value.every(k => selectedKeys.value.has(k)))
 
 function keyOf(h: HistoryItem): string {
-  if (h.global_id != null) return `g-${h.global_id}`
+  if (h.global_id && h.global_id > 0) return `g-${h.global_id}`
   return `${h.source_key}-${h.vod_id}`
 }
 
@@ -215,17 +217,22 @@ async function deleteSelected(confirmed = false): Promise<void> {
   if (selectedKeys.value.size === 0 || batchRemoving.value) return
   if (mobile && !confirmed && !await confirmStore.confirm({ message: tr('mobile.confirmSelectedRemoval', { count: selectedKeys.value.size }), level: 'danger' })) return
   batchRemoving.value = true
+  cancelHistoryRead()
   const failed: string[] = []
+  const removed = new Set<string>()
   try {
     const toDelete = filteredHistory.value.filter(h => selectedKeys.value.has(keyOf(h)))
     for (const h of toDelete) {
       try {
         await DeleteHistoryByVideo({ source_key: h.source_key, vod_id: String(h.vod_id), global_id: h.global_id || 0 })
+        removed.add(JSON.stringify([h.source_key, h.vod_id]))
       } catch (e) {
         console.error('删除失败:', e)
         failed.push(resolveName(h))
       }
     }
+    // 删除按来源和站内 ID 提交。重读失败时仍应展示已提交的结果。
+    if (removed.size) history.value = history.value.filter(h => !removed.has(JSON.stringify([h.source_key, h.vod_id])))
     if (failed.length > 0) {
       errorStore.error(
         tr('history.deleteFailed'),
@@ -243,11 +250,15 @@ async function deleteSelected(confirmed = false): Promise<void> {
 }
 
 async function clearAll(): Promise<void> {
+  if (batchRemoving.value) return
   if (!await confirmStore.confirm({ message: tr('history.confirmClear'), level: 'danger' })) return
   batchRemoving.value = true
   try {
+    cancelHistoryRead()
     await ClearAllHistory()
     history.value = []
+    historyLimit.value = HISTORY_PAGE
+    hasMoreHistory.value = loadFailed.value = false
     selectedKeys.value = new Set()
     manageMode.value = false
   } catch (e) {
@@ -379,6 +390,10 @@ function goDetail(h: HistoryItem): void {
       <LoadingSpinner :label="tr('history.loading')" />
     </div>
 
+    <EmptyState v-else-if="loadFailed && !history.length" :title="tr('history.loadFailed')">
+      <Button variant="primary" @click="reloadHistory()">{{ tr('common.retry') }}</Button>
+    </EmptyState>
+
     <!-- 空状态 -->
     <div v-else-if="dedupedHistory.length === 0">
       <EmptyState
@@ -419,7 +434,7 @@ function goDetail(h: HistoryItem): void {
               <span class="check-mark" />
             </label>
             <div class="poster cczj-relative cczj-overflow-hidden cczj-flex-shrink-0 cczj-bg-secondary cczj-border">
-              <RemoteImage
+              <RemoteImage :poster-thumbnail="isAndroidRuntime()"
                 v-if="resolvePic(h)"
                 :src="resolvePic(h)"
                 :alt="resolveName(h)"
@@ -453,9 +468,8 @@ function goDetail(h: HistoryItem): void {
         </div>
       </div>
 
-      <!-- 历史按窗口取最近 N 条，取满就承认还有更早的没显示，交给用户展开。 -->
       <div v-if="hasMoreHistory && !manageMode" class="load-more cczj-flex cczj-justify-center cczj-pt-2">
-        <Button variant="secondary" size="sm" :disabled="loadingMore" @click="loadMoreHistory">
+        <Button variant="secondary" size="sm" :disabled="loading || batchRemoving" @click="loadMoreHistory">
           <Icon name="chevron-down" :size="14" />
           <span>{{ loadingMore ? tr('history.loadingMore') : tr('history.loadMore') }}</span>
         </Button>

@@ -1,7 +1,9 @@
 package db
 
 import (
+	"cczjVideo/app/model"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -19,14 +21,18 @@ import (
 // 粒度刻意是"一次运行一条"而不是"一页一条"：一次全量采集会上百页，逐页写等于
 // 为了诊断把用户库撑大。运行级样本已经能回答唯一重要的问题——这个源还能不能用。
 type SourceHealthSample struct {
-	Id        int64  `db:"id" json:"id"`
-	SourceKey string `db:"source_key" json:"source_key"`
-	Kind      string `db:"kind" json:"kind"`
-	OK        bool   `db:"ok" json:"ok"`
-	LatencyMS int64  `db:"latency_ms" json:"latency_ms"`
-	Saved     int    `db:"saved" json:"saved"`
-	Err       string `db:"err" json:"err"`
-	TsUnix    int64  `db:"ts_unix" json:"ts_unix"`
+	FailureKind string `db:"failure_kind" json:"failure_kind,omitempty"`
+	StatusCode  int    `db:"http_status" json:"status_code,omitempty"`
+	RetryAt     int64  `db:"retry_at" json:"retry_at,omitempty"`
+	SampleKB    int    `db:"sample_kb" json:"sample_kb,omitempty"`
+	Id          int64  `db:"id" json:"id"`
+	SourceKey   string `db:"source_key" json:"source_key"`
+	Kind        string `db:"kind" json:"kind"`
+	OK          bool   `db:"ok" json:"ok"`
+	LatencyMS   int64  `db:"latency_ms" json:"latency_ms"`
+	Saved       int    `db:"saved" json:"saved"`
+	Err         string `db:"err" json:"err"`
+	TsUnix      int64  `db:"ts_unix" json:"ts_unix"`
 }
 
 // 样本来源。collect 是一次采集运行收尾，patrol 是巡检主动探测接口地址。
@@ -36,7 +42,7 @@ const (
 )
 
 // sourceHealthKeep 是每个源保留的样本条数（采集与巡检合起来算），超出即淘汰最旧的。
-// 按巡检最快每小时一次算也够铺开一周多的历史，而十个源的总量仍只有几千行。
+// 手动复查和自动巡检共用预算。
 const sourceHealthKeep = 200
 
 // sourceHealthErrBytes 是单条错误文本的字节上限。接口报错会把整个响应体带进来，
@@ -109,6 +115,54 @@ func RecordSourceHealth(sourceKey, kind string, ok bool, latencyMS int64, saved 
 	return nil
 }
 
+var ErrPatrolSuperseded = errors.New("source configuration changed during patrol")
+
+// RecordPatrol commits only against the configuration that actually answered.
+// A successful collection during the failure streak contradicts endpoint removal.
+func RecordPatrol(ctx context.Context, src *model.Source, sample SourceHealthSample, threshold int) (bool, error) {
+	tx, err := instance.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	text := sample.Err
+	if len(text) > sourceHealthErrBytes {
+		end := sourceHealthErrBytes
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end]
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO source_health(source_key,kind,ok,latency_ms,err,ts_unix,failure_kind,http_status,retry_at,sample_kb)
+ SELECT source_key,?,?,?,?,?,?,?,?,? FROM sources WHERE source_key=? AND kind='video' AND api_url=? AND COALESCE(strategy_config,'')=? AND COALESCE(adv_config,'')=? AND enabled=?`,
+		SourceHealthKindPatrol, sample.OK, sample.LatencyMS, text, sample.TsUnix, sample.FailureKind, sample.StatusCode, sample.RetryAt, sample.SampleKB, src.SourceKey, src.ApiUrl, src.StrategyConfig, src.AdvConfigRaw, src.Enabled)
+	if err != nil {
+		return false, err
+	}
+	if n, e := res.RowsAffected(); e != nil {
+		return false, e
+	} else if n == 0 {
+		return false, ErrPatrolSuperseded
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM source_health WHERE source_key=? AND id NOT IN (SELECT id FROM source_health WHERE source_key=? ORDER BY ts_unix DESC,id DESC LIMIT ?)`, src.SourceKey, src.SourceKey, sourceHealthKeep); err != nil {
+		return false, err
+	}
+	disabled := false
+	if src.Enabled == 1 && (sample.StatusCode == 404 || sample.StatusCode == 410) {
+		res, err = tx.ExecContext(ctx, `UPDATE sources SET enabled=0,auto_disabled_at=? WHERE source_key=? AND enabled=1 AND
+ (SELECT COUNT(*) FROM (SELECT ok,http_status FROM source_health WHERE source_key=? AND (kind='patrol' OR ok=1) ORDER BY id DESC LIMIT ?) WHERE ok=0 AND http_status IN (404,410))=?`, sample.TsUnix, src.SourceKey, src.SourceKey, threshold, threshold)
+		if err != nil {
+			return false, err
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return false, e
+		}
+		disabled = n > 0
+	}
+	return disabled, tx.Commit()
+}
+
 // ResetSourceHealth 在源被删除时连带清掉它的健康度样本：一个已经不存在的源
 // 继续留在健康度列表里，只会让人以为还有东西在跑。执行器由调用方传入，
 // 与删除源共用同一个事务。
@@ -129,7 +183,7 @@ func ListSourceHealthContext(ctx context.Context, sourceKey, kind string, limit 
 	if limit <= 0 || limit > sourceHealthKeep {
 		limit = sourceHealthKeep
 	}
-	query := `SELECT id, source_key, kind, ok, latency_ms, saved, err, ts_unix
+	query := `SELECT id, source_key, kind, ok, latency_ms, saved, err, ts_unix, failure_kind,http_status,retry_at,sample_kb
 		FROM source_health WHERE source_key = ?`
 	args := []any{sourceKey}
 	if kind != "" {

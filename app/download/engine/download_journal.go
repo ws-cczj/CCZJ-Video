@@ -16,7 +16,7 @@ func (a *Engine) persistPath() string { return filepath.Join(a.dataDir(), "downl
 func (a *Engine) toPersisted(t *downloadTask) persistedTask {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	cp := persistedTask{
+	cp := persistedTask{Replacement: t.replacement,
 		TaskId: t.status.TaskId, Url: t.status.Url, Filename: t.status.Filename,
 		SavePath: t.status.SavePath, Total: t.status.Total, Downloaded: t.status.Downloaded,
 		Status: t.status.Status, StartTime: t.status.StartTime, EndTime: t.status.EndTime,
@@ -94,7 +94,7 @@ func (a *Engine) loadPersistedTasks(ctx context.Context) error {
 				Status: cp.Status, StartTime: cp.StartTime, EndTime: cp.EndTime, Error: cp.ErrorMsg},
 			segIndex: cp.SegIndex, segments: cp.Segments, playlist: cp.SegmentDetails,
 			isM3u8: cp.IsM3u8, hasTotal: cp.HasTotal, paused: cp.Status == "paused",
-			cancelRequested: cp.Status == "cancelled", finalSize: cp.FinalSize,
+			replacement: cp.Replacement, cancelRequested: cp.Status == "cancelled", finalSize: cp.FinalSize,
 			boundarySynced: cp.BoundarySynced, checkpointBytes: cp.Downloaded, checkpointIndex: cp.SegIndex,
 		}
 		a.tasks.Add(cp.TaskId, task)
@@ -142,8 +142,18 @@ func (a *Engine) finalizeDownload(t *downloadTask, partial, final string) {
 		fail(fmt.Errorf("同步下载文件失败: %w", err))
 		return
 	}
-	if _, err := os.Lstat(final); !os.IsNotExist(err) {
-		fail(fmt.Errorf("目标文件已存在或无法检查，请明确选择覆盖"))
+	if info.Size() == 0 || (!t.isM3u8 && s.Total > 0 && s.Total != info.Size()) {
+		fail(fmt.Errorf("下载文件大小与预期不符"))
+		return
+	}
+	previous, statErr := os.Lstat(final)
+	if t.replacement == nil {
+		if !os.IsNotExist(statErr) {
+			fail(fmt.Errorf("目标文件已存在或无法检查，请明确选择覆盖"))
+			return
+		}
+	} else if statErr != nil || !previous.Mode().IsRegular() || previous.Size() != t.replacement.Size || previous.ModTime().UnixNano() != t.replacement.Modified {
+		fail(fmt.Errorf("原文件在下载期间已变化，请重新确认覆盖"))
 		return
 	}
 	t.mu.Lock()
@@ -153,7 +163,11 @@ func (a *Engine) finalizeDownload(t *downloadTask, partial, final string) {
 		a.persistenceErrorLocked(t, err)
 		return
 	}
-	if err := os.Rename(partial, final); err != nil {
+	publish := publishNewDownload
+	if t.replacement != nil {
+		publish = os.Rename
+	}
+	if err := publish(partial, final); err != nil {
 		t.mu.Lock()
 		t.finalizing = false
 		t.mu.Unlock()

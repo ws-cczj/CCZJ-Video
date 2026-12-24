@@ -19,6 +19,7 @@ export interface SourceRow {
   collect_limit?: number
   collect_hours?: number
   enabled?: number | boolean
+  auto_disabled_at?: number
   /** 声明式采集策略文档（JSON 文本），空表示内置 standard_cms */
   strategy_config?: string
 }
@@ -48,6 +49,7 @@ export type ProbeSlot = Record<string, any>
 
 /** 每个源的后台定时采集表单。页面按 source_key 存，面板只改字段。 */
 export interface ScheduleForm {
+  saving?: boolean
   enabled: boolean
   mode: string
   interval_min: number

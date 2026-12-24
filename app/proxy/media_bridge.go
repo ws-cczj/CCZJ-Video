@@ -33,9 +33,12 @@ func NewMediaBridge(ctx context.Context, handler http.Handler) *MediaBridge {
 
 // Images need the same query-preserving, streaming Android transport as video.
 // Only these explicit proxy routes are reachable through the capability URL.
-func NewMediaBridgeWithImages(ctx context.Context, hls, images http.Handler) *MediaBridge {
+func NewMediaBridgeWithImages(ctx context.Context, hls, images http.Handler, posters ...http.Handler) *MediaBridge {
 	b := NewMediaBridge(ctx, hls)
 	b.handlers["/__cczj/img"] = images
+	if len(posters) > 0 {
+		b.handlers["/__cczj/poster-card"] = posters[0]
+	}
 	return b
 }
 

@@ -31,6 +31,7 @@ type GlobalVideoRow struct {
 	Imdb                 string  `db:"imdb"`
 	SeasonCount          string  `db:"season_count"`
 	EpisodeCount         string  `db:"episode_count"`
+	DoubanRatingUntil    *string `db:"douban_rating_until"`
 	DoubanCooldownUntil  *string `db:"douban_cooldown_until"`
 	DoubanSearchFailures int     `db:"douban_search_failures"`
 	CreatedAt            string  `db:"created_at"`

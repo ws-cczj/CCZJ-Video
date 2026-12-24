@@ -97,7 +97,7 @@ func (t *routeTransport) route(p *Pool, req *http.Request) (*http.Response, erro
 		if endpoint == nil {
 			return t.direct(p, base, req)
 		}
-		response, err, _, _ := t.attempt(p, base, endpoint, req, "local_proxy")
+		response, _, _, err := t.attempt(p, base, endpoint, req, "local_proxy")
 		return response, err
 	}
 	if err := p.waitReady(req.Context()); err != nil {
@@ -113,7 +113,7 @@ func (t *routeTransport) route(p *Pool, req *http.Request) (*http.Response, erro
 		p.mu.Lock()
 		p.status.PublicAttempts++
 		p.mu.Unlock()
-		response, err, wrote, connected := t.attempt(p, base, endpoint, req, "public_proxy")
+		response, wrote, connected, err := t.attempt(p, base, endpoint, req, "public_proxy")
 		if err == nil && !retryStatus(response.StatusCode) {
 			return response, nil
 		}
@@ -171,7 +171,7 @@ func (t *routeTransport) fallback(p *Pool, base *http.Transport, endpoint *url.U
 	p.mu.Lock()
 	p.status.LocalFallbacks++
 	p.mu.Unlock()
-	response, err, _, _ := t.attempt(p, base, endpoint, req, "local_proxy")
+	response, _, _, err := t.attempt(p, base, endpoint, req, "local_proxy")
 	return response, err
 }
 
@@ -193,7 +193,7 @@ func (t *routeTransport) direct(p *Pool, base *http.Transport, req *http.Request
 	return response, nil
 }
 
-func (t *routeTransport) attempt(p *Pool, base *http.Transport, endpoint *url.URL, req *http.Request, route string) (result *http.Response, failure error, sent, connected bool) {
+func (t *routeTransport) attempt(p *Pool, base *http.Transport, endpoint *url.URL, req *http.Request, route string) (result *http.Response, sent, connected bool, failure error) {
 	began := time.Now()
 	defer func() {
 		if _, traced := operation.IdentityFromContext(req.Context()); !traced {
@@ -211,14 +211,14 @@ func (t *routeTransport) attempt(p *Pool, base *http.Transport, endpoint *url.UR
 	}()
 	transport, release, err := p.lease(base, endpoint)
 	if err != nil {
-		return nil, err, false, false
+		return nil, false, false, err
 	}
 	copy := req.Clone(req.Context())
 	if req.Body != nil && req.GetBody != nil {
 		copy.Body, err = req.GetBody()
 		if err != nil {
 			release()
-			return nil, err, false, false
+			return nil, false, false, err
 		}
 	}
 	var wrote atomic.Bool
@@ -236,14 +236,14 @@ func (t *routeTransport) attempt(p *Pool, base *http.Transport, endpoint *url.UR
 	response, err := t.decorate(proxyReadRetry{transport}).RoundTrip(copy)
 	if err != nil {
 		release()
-		return response, err, wrote.Load(), reached.Load()
+		return response, wrote.Load(), reached.Load(), err
 	}
 	if response.Body == nil {
 		release()
 	} else {
 		response.Body = &releasedBody{ReadCloser: response.Body, release: release}
 	}
-	return response, nil, wrote.Load(), reached.Load()
+	return response, wrote.Load(), reached.Load(), nil
 }
 
 // A proxy may close a reused tunnel before returning response headers. Retry

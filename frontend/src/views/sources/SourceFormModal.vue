@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { tr } from '../../locales'
-import { CreateSource, UpdateSource, SetSourceStrategy } from '../../api/app'
-import { normalizeApiError } from '../../api/errors'
+import { CreateSource, UpdateSource, WriteLog } from '../../api/app'
+import { ApiFailure, normalizeApiError } from '../../api/errors'
+import { onBackendEvent, type BackendEventPayloads } from '../../api/events'
 import { usePluginStore } from '../../stores/plugins'
+import { useConfirmStore } from '../../stores/confirm'
 import { useErrorStore } from '../../stores/error'
 import { useSourceStore } from '../../stores/source'
 import { extractDomainKey } from '../../utils'
@@ -13,7 +15,7 @@ import type { EditSource } from './useSourceDisplay'
 /**
  * 新建/编辑采集源弹窗。
  *
- * 保存源与变更的策略，刷新列表成功后再关闭弹窗。定时配置（schedule_config）与 adv_config
+ * 创建确认后关闭弹窗，编辑仍需保存策略并回读。定时配置（schedule_config）与 adv_config
  * 不在这份 payload 里，改源名不会抹掉它们。
  *
  * 弹窗由页面决定何时打开（传 modelValue + 待编辑的那一行），下面的 watch 只做
@@ -21,10 +23,11 @@ import type { EditSource } from './useSourceDisplay'
  */
 const props = defineProps<{ modelValue: boolean; source: EditSource | null }>()
 
-const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; created: [key: string] }>()
 
 const sourceStore = useSourceStore()
 const errorStore = useErrorStore()
+const confirmStore = useConfirmStore()
 const pluginStore = usePluginStore()
 
 // === 采集适配策略选择 ===
@@ -36,7 +39,7 @@ const ADAPTER_KEEP = 'keep'
 const form = ref({ name: '', api_url: '', collect_limit: 0, collect_hours: 0, enabled: true, adapter: ADAPTER_BUILTIN })
 const showAdvanced = ref(false)
 const saving = ref(false)
-const createdSourceKey = ref('')
+let pendingCreateKey = ''
 /** 打开编辑弹窗时库里的 strategy_config，用于判断这次保存是否真的要动策略列。 */
 const storedStrategy = ref('')
 
@@ -67,7 +70,7 @@ function adapterOfStored(stored?: string): string {
 
 watch([() => props.modelValue, () => props.source], ([open, source]) => {
   if (!open) return
-  createdSourceKey.value = ''
+  pendingCreateKey = ''
   if (source) {
     storedStrategy.value = (source.strategy_config || '').trim()
     form.value = {
@@ -86,9 +89,52 @@ watch([() => props.modelValue, () => props.source], ([open, source]) => {
   }
 }, { immediate: true })
 
+async function createSource(payload: NonNullable<Parameters<typeof CreateSource>[0]>): Promise<string> {
+  pendingCreateKey ||= 'src_' + Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('')
+  const key = pendingCreateKey
+  let unsubscribe: (() => void) | undefined
+  const committed = new Promise<BackendEventPayloads['source:created']>(resolve => {
+    try {
+      unsubscribe = onBackendEvent('source:created', value => {
+        if (value?.source_key === key && value.api_url === payload.api_url && typeof value.name === 'string') resolve(value)
+      })
+    } catch { /* The RPC and authoritative read also confirm the commit. */ }
+  })
+  const request = CreateSource({ ...payload, source_key: key })
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  try {
+    const created = await Promise.race([
+      Promise.resolve(request),
+      committed,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => {
+          reject(new ApiFailure({ code: 'TIMEOUT', message: tr('sources.addKeyNotFound') }, undefined))
+          void Promise.resolve(request.cancel()).catch(() => {})
+        }, 3000)
+      }),
+    ])
+    if (created?.source_key !== key) throw new Error(tr('sources.addKeyNotFound'))
+    sourceStore.publishCreatedSource(created)
+  } catch (failure) {
+    clearTimeout(deadline)
+    // The transaction can commit before the renderer accepts its response.
+    // Reuse the same identity when reconciling the write or retrying the form.
+    try { await sourceStore.loadSources(true) } catch { throw failure }
+    if (!sourceStore.sources.some(source => source.source_key === key && source.api_url === payload.api_url)) throw failure
+    void WriteLog({ level: 'INFO', source: 'Sources.create', message: 'commit_recovered', detail: '',
+      fields: { source_key: key, ui_request_id: request.request.requestId, code: normalizeApiError(failure).code },
+    }).catch(() => {})
+  } finally {
+    clearTimeout(deadline)
+    unsubscribe?.()
+  }
+  return key
+}
+
 async function save(): Promise<void> {
   if (saving.value) return
-  const editing = props.source?.source_key || createdSourceKey.value
+  const editing = props.source?.source_key
   const payload = {
     source_key: editing,
     name: form.value.name,
@@ -97,8 +143,7 @@ async function save(): Promise<void> {
     collect_hours: Number(form.value.collect_hours) || 0,
     enabled: form.value.enabled ? 1 : 0,
   }
-  // 策略文档不在 UpdateSource 的字段里（那一列有自己的入口），所以先算好这次要不要改它。
-  // keep / 认不出的选择都不写，避免一次改名字把库里的采集配置抹掉。
+  // Explicitly clearing a strategy and retaining an unknown adapter have different meanings.
   const choice = form.value.adapter
   const target = choice === ADAPTER_BUILTIN ? '' : (choice === ADAPTER_KEEP ? null : strategyOfChoice(choice))
   if (target === null && choice !== ADAPTER_KEEP) {
@@ -107,24 +152,27 @@ async function save(): Promise<void> {
   }
   saving.value = true
   try {
-    let key = editing
-    if (editing) {
-      await UpdateSource(payload as any)
-      await sourceStore.loadSources(true)
-    } else {
-      const created = await CreateSource({ ...payload, strategy_config: target ?? '' } as any)
-      if (!created?.source_key) throw new Error(tr('sources.addKeyNotFound'))
-      key = created.source_key
-      createdSourceKey.value = key
-      storedStrategy.value = target ?? ''
-      await sourceStore.loadSources(true)
+    if (!editing) {
+      const key = await createSource({ ...payload, strategy_config: target ?? '' } as NonNullable<Parameters<typeof CreateSource>[0]>)
+      emit('update:modelValue', false)
+      emit('created', key)
+      void sourceStore.loadSources(true).catch(error =>
+        errorStore.fromError(tr('errors.loadSourcesFailed'), error, 'Sources.refreshAfterCreate'))
+      return
     }
-    if (target !== null && target !== storedStrategy.value) {
-      if (!key) throw new Error(tr('sources.addKeyNotFound'))
-      await SetSourceStrategy(key, target)
-      storedStrategy.value = target
-      await sourceStore.loadSources(true)
+    if (props.source && props.source.api_url.trim() !== payload.api_url) {
+      const sameSource = await confirmStore.confirm({
+        title: tr('sources.changeAddress'),
+        message: tr('sources.changeAddressHint'),
+        okText: tr('sources.keepIdentity'),
+        cancelText: tr('common.cancel'),
+      })
+      if (!sameSource || !props.modelValue || props.source?.source_key !== editing) return
     }
+    const replace = target !== null && target !== storedStrategy.value
+    await UpdateSource({ ...payload, replace_strategy: replace, strategy_config: replace ? target : '' } as Parameters<typeof UpdateSource>[0])
+    if (target !== null) storedStrategy.value = target
+    await sourceStore.loadSources(true)
     emit('update:modelValue', false)
   } catch (e) {
     const error=normalizeApiError(e)

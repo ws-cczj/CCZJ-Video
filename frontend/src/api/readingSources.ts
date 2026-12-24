@@ -15,7 +15,7 @@ export const novelBookSources=(id:number,refresh=false)=>response(()=>NovelBookS
 function directory(value: SourceDirectory | null, kind: 'novel' | 'comic'): SourceDirectory {
   const dto = required(value), v = object(dto)
   choice(v.kind, [kind]); integer(v.registered); integer(v.awaitingAdapter); boolean(v.auditRunning)
-  each(v.rows, entry => { const row = object(entry); text(row.id); text(row.sourceKey); text(row.name); boolean(row.enabled); choice(row.pool, ['known','preferred','supplement','reserve']); integer(row.score,-1,100); choice(row.confidence,['insufficient','limited','substantial']); integer(row.checkedAt); integer(row.deepAt); text(row.state) }, 10000)
+  each(v.rows, entry => { const row = object(entry); text(row.id); text(row.sourceKey); text(row.name); boolean(row.enabled); choice(row.pool, ['known','preferred','supplement','reserve']); integer(row.score,-1,100); choice(row.confidence,['insufficient','limited','substantial']); integer(row.checkedAt); integer(row.deepAt); integer(row.searchRetryAt); integer(row.checkRetryAt); text(row.searchState); text(row.state) }, 10000)
   each(v.rows, entry => {
     const row=object(entry)
     choice(row.supply,['maintained','supplement','custom']);choice(row.section,['active','reserve','attention'])

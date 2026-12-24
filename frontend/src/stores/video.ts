@@ -1,14 +1,58 @@
 import { GetVideoDetail } from '../api/video'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
+import { createRequestScope } from '../api/requestScope'
 import { GetTypes, GetYearsAndAreas, normalizeApiError } from '../api/app'
-import * as AppMod from '../api/app'
 import type { Video, Episode, PlayLine, VType, VideoDetailResponse } from '../types'
 import { normalizePlayLines } from '../utils/playLines'
 import { useErrorStore } from './error'
 import { tr } from '../locales'
 import { useGeneration } from '../composables/useGeneration'
 import { readDetailCache, writeDetailCache } from './detailCache'
+
+// 首页和最近更新共享当前源的筛选项。换源、失效和销毁都要阻止迟到的成功与失败。
+function filterResource<T>(
+  fetch: (scope: ReturnType<typeof createRequestScope>, source: string) => Promise<T>,
+  apply: (result: T) => void,
+  reset: () => void,
+  fail: (error: unknown) => void,
+) {
+  const scope = createRequestScope()
+  const gen = useGeneration()
+  let source = ''
+  let pending: Promise<void> | undefined
+
+  function drop(key = '') {
+    if (key && key !== source) return
+    gen.invalidate()
+    scope.cancel()
+    source = ''
+    pending = undefined
+  }
+
+  async function load(key: string): Promise<void> {
+    if (!key || source === key) return pending
+    drop()
+    const token = gen.begin()
+    source = key
+    reset()
+    pending = (async () => {
+      try {
+        const result = await fetch(scope, key)
+        if (gen.isCurrent(token)) apply(result)
+      } catch (error) {
+        if (!gen.isCurrent(token)) return
+        source = ''
+        fail(error)
+      } finally {
+        if (gen.isCurrent(token)) pending = undefined
+      }
+    })()
+    return pending
+  }
+  onScopeDispose(drop)
+  return { load, drop }
+}
 
 /**
  * 删除通知。带序号而不是「一个 vodId + 清空」：列表页不止一个（首页与搜索页都被
@@ -46,13 +90,16 @@ export const useVideoStore = defineStore('video', () => {
   const refreshTrigger = ref(0)
   const lastDeletion = ref<DeletionNotice | null>(null)
 
-  // 筛选项各自计数：首页并行加载类型与年地区，共用序号会让先发起的那个误判自己过期。
-  const detailGen = useGeneration()
-  const typesGen = useGeneration()
-  const areasGen = useGeneration()
+  const detailRequests = createRequestScope()
+  let pendingDetail: { sourceKey: string; vodId: string; stale: boolean } | undefined
+  let detailStale = false
+  function cancelDetail(): void {
+    pendingDetail = undefined
+    detailRequests.cancel()
+    detailLoading.value = false
+  }
+  onScopeDispose(cancelDetail)
   let deletionSeq = 0
-  let typesCachedFor = ''
-  let areasCachedFor = ''
   let detailKey = ''
 
   const errorStore = useErrorStore()
@@ -70,8 +117,8 @@ export const useVideoStore = defineStore('video', () => {
 
   /** 由统一缓存失效层调用：源改过或清过之后，类型与年地区必须重新取。 */
   function dropFilterMeta(sourceKey = ''): void {
-    if (!sourceKey || typesCachedFor === sourceKey) typesCachedFor = ''
-    if (!sourceKey || areasCachedFor === sourceKey) areasCachedFor = ''
+    typeFilter.drop(sourceKey)
+    areaFilter.drop(sourceKey)
   }
 
   /** 详情身份：与详情缓存键同构，用于判断「还是不是同一部影片」。 */
@@ -80,6 +127,17 @@ export const useVideoStore = defineStore('video', () => {
   }
   function hasCurrentDetail(sourceKey:string,vodId:string,globalId=0):boolean {
     return !!currentVideo.value && detailKey===detailIdentity(sourceKey,vodId,globalId)
+  }
+
+  function canReuseDetail(sourceKey: string, vodId: string, globalId = 0): boolean {
+    return !detailStale && hasCurrentDetail(sourceKey, vodId, globalId)
+  }
+
+  // Keep a playing title intact, but require fresh data at the next entry.
+  function invalidateDetail(sourceKey: string, vodIds?: string[]): void {
+    const matches = (id: string) => !vodIds?.length || !id || vodIds.includes(id)
+    if (detailKey.startsWith(`${sourceKey}:`) && matches(String(currentVideo.value?.vod_id ?? ''))) detailStale = true
+    if (pendingDetail?.sourceKey === sourceKey && matches(pendingDetail.vodId)) pendingDetail.stale = true
   }
 
   /**
@@ -94,14 +152,13 @@ export const useVideoStore = defineStore('video', () => {
     const keep = key !== '' && key === detailKey ? activeLineIndex.value : 0
     activeLineIndex.value = Math.min(Math.max(keep, 0), Math.max(next.length - 1, 0))
     detailKey = key
+    detailStale = false
   }
 
-  /** 切换播放线路（按 lines 下标，不是后端给的线路序号）。 */
   function acceptDetail(sourceKey:string,vodId:string,detail:VideoDetailResponse):void {
-    detailGen.invalidate()
+    cancelDetail()
     currentVideo.value=detail.video??null
     applyDetail(detail,detailIdentity(sourceKey,vodId,detail.video?.global_id??0))
-    detailLoading.value=false
   }
   function setActiveLine(index: number): void {
     if (index < 0 || index >= lines.value.length || index === activeLineIndex.value) return
@@ -111,71 +168,89 @@ export const useVideoStore = defineStore('video', () => {
   // Returns true only when a healthy browser-cache entry was used. A remote
   // result, including the backend's catalog fallback on an error, never
   // masquerades as a cache hit.
-  async function loadDetail(sourceKey: string, vodId: string, refresh = false, globalId = 0): Promise<boolean> {
-    const my = detailGen.begin()
+  async function loadDetail(sourceKey: string, vodId: string, refresh = false, globalId = 0, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false
+    cancelDetail()
+    const request = { sourceKey, vodId, stale: false }
+    pendingDetail = request
+    const abort = () => { if (pendingDetail === request) cancelDetail() }
+    signal?.addEventListener('abort', abort, { once: true })
+    const current = () => request === pendingDetail && !request.stale
     const key = detailIdentity(sourceKey, vodId, globalId)
     detailLoading.value = true
     try {
       if (!refresh) {
         const cached = await readDetailCache(sourceKey, vodId, globalId)
-        if (!detailGen.isCurrent(my)) return false
-        if (cached?.video) {
+        if (request !== pendingDetail) return false
+        if (!request.stale && cached?.video) {
           currentVideo.value = cached.video
           applyDetail(cached, key)
           return true
         }
       }
-      const resp = (await GetVideoDetail({ source_key: sourceKey, vod_id: vodId, global_id: globalId, refresh }))
-      if (!detailGen.isCurrent(my)) return false
+      request.stale = false
+      const resp = await detailRequests.run(() => GetVideoDetail({ source_key: sourceKey, vod_id: vodId, global_id: globalId, refresh }))
+      if (request !== pendingDetail) return false
+      if (request.stale) {
+        if (!refresh) return loadDetail(sourceKey, vodId, true, globalId, signal)
+        currentVideo.value = null
+        applyDetail(null, key)
+        return false
+      }
       currentVideo.value = resp?.video ?? null
       applyDetail(resp, key)
       if (resp?.video && !resp.error) {
-        await writeDetailCache(sourceKey, vodId, resp, globalId)
+        await writeDetailCache(sourceKey, vodId, resp, globalId, current)
       }
       if (resp?.error) errorStore.fromError(tr('errors.detailTempUnavailable'), new Error(resp.error.message), 'videoStore.loadDetail')
       return false
     } catch (e: any) {
-      if (!detailGen.isCurrent(my)) return false
+      if (request !== pendingDetail) return false
       const { code } = normalizeApiError(e)
       currentVideo.value = null
       applyDetail(null, key)
       // 「这一条本来就不存在」是正常分支（切到源站命中源、目录缺行），不该弹错。
-      if (code !== 'NOT_FOUND') {
+      if (!request.stale && code !== 'NOT_FOUND' && code !== 'CANCELLED') {
         errorStore.fromError(tr('errors.loadDetailFailed'), e, 'videoStore.loadDetail')
       }
       return false
     } finally {
-      if (detailGen.isCurrent(my)) detailLoading.value = false
+      signal?.removeEventListener('abort', abort)
+      if (request === pendingDetail) {
+        pendingDetail = undefined
+        detailLoading.value = false
+      }
     }
   }
 
   /** 后台刷新详情（不设置 loading，用于已有本地数据后异步更新） */
   async function refreshDetail(sourceKey: string, vodId: string, globalId = 0): Promise<boolean> {
-    const my = detailGen.begin()
+    if (detailLoading.value || !canReuseDetail(sourceKey, vodId, globalId)) return false
+    cancelDetail()
+    const request = { sourceKey, vodId, stale: false }
+    pendingDetail = request
+    const current = () => request === pendingDetail && !request.stale
     try {
-      const resp = (await GetVideoDetail({ source_key: sourceKey, vod_id: vodId, global_id: globalId, refresh: true }))
-      if (!detailGen.isCurrent(my)) return false
-      if (resp?.video) {
+      const resp = await detailRequests.run(() => GetVideoDetail({ source_key: sourceKey, vod_id: vodId, global_id: globalId, refresh: true }))
+      if (!current()) return false
+      if (resp?.video && !resp.error) {
         currentVideo.value = resp.video
         // 后台刷新只在真拿到了集表时才覆盖用户当前看到的线路，否则空响应会把界面清空。
         if (normalizePlayLines(resp).length > 0) applyDetail(resp, detailIdentity(sourceKey, vodId, globalId))
-        if (!resp.error) {
-          await writeDetailCache(sourceKey, vodId, resp, globalId)
-          return true
-        }
+        await writeDetailCache(sourceKey, vodId, resp, globalId, current)
+        return current()
       }
       return false
     } catch {
       return false
+    } finally {
+      if (pendingDetail === request) pendingDetail = undefined
     }
   }
 
-  async function loadTypes(sourceKey: string): Promise<void> {
-    if (!sourceKey || typesCachedFor === sourceKey) return
-    const my = typesGen.begin()
-    try {
-      const raw = await GetTypes({ source_key: sourceKey })
-      if (!typesGen.isCurrent(my)) return
+  const typeFilter = filterResource(
+    (scope, source_key) => scope.run(() => GetTypes({ source_key })),
+    raw => {
       let arr: any[] = []
       if (Array.isArray(raw)) arr = raw
       else if (raw && typeof raw === 'object') {
@@ -183,30 +258,19 @@ export const useVideoStore = defineStore('video', () => {
         else if ((raw as any).type_id && (raw as any).name) arr = [raw]
       }
       types.value = arr.map((t: any) => ({ type_id: t?.type_id ?? '', name: t?.name ?? '' }))
-      typesCachedFor = sourceKey
-    } catch (e: any) {
-      if (!typesGen.isCurrent(my)) return
-      errorStore.fromError(tr('errors.loadTypesFailed'), e, 'videoStore.loadTypes')
-      types.value = []
-    }
-  }
-
-  async function loadYearsAndAreas(sourceKey: string): Promise<void> {
-    if (!sourceKey || areasCachedFor === sourceKey) return
-    const my = areasGen.begin()
-    try {
-      const resp = (await GetYearsAndAreas(sourceKey)) as any
-      if (!areasGen.isCurrent(my)) return
+    },
+    () => { types.value = [] },
+    error => errorStore.fromError(tr('errors.loadTypesFailed'), error, 'videoStore.loadTypes'),
+  )
+  const areaFilter = filterResource(
+    (scope, key) => scope.run(() => GetYearsAndAreas(key)),
+    resp => {
       years.value = Array.isArray(resp?.years) ? resp.years : []
       areas.value = Array.isArray(resp?.areas) ? resp.areas : []
-      areasCachedFor = sourceKey
-    } catch (e: any) {
-      if (!areasGen.isCurrent(my)) return
-      errorStore.fromError(tr('errors.loadYearsAreasFailed'), e, 'videoStore.loadYearsAndAreas')
-      years.value = []
-      areas.value = []
-    }
-  }
+    },
+    () => { years.value = []; areas.value = [] },
+    error => errorStore.fromError(tr('errors.loadYearsAreasFailed'), error, 'videoStore.loadYearsAndAreas'),
+  )
 
   return {
     currentVideo,
@@ -222,10 +286,12 @@ export const useVideoStore = defineStore('video', () => {
     setActiveLine,
     acceptDetail,
     hasCurrentDetail,
+    canReuseDetail,
+    invalidateDetail,
     loadDetail,
     refreshDetail,
-    loadTypes,
-    loadYearsAndAreas,
+    loadTypes: typeFilter.load,
+    loadYearsAndAreas: areaFilter.load,
     dropFilterMeta,
     notifyDeletion,
     notifyRefresh,

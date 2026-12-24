@@ -1,4 +1,5 @@
 import { onBackendEvent } from '../api/events'
+import { requestPipelines } from '../api/requestPipelines'
 import { dropDetailCache } from './detailCache'
 import { usePosterCacheStore } from './posterCache'
 import { useVideoStore } from './video'
@@ -34,6 +35,8 @@ function applyInvalidate(payload: { scope?: string; source_key?: string; vod_ids
   switch (scope) {
     case 'source':
       if (!sourceKey) return
+      requestPipelines.separateReads('GetVideoDetail', 'GetTypes', 'GetYearsAndAreas', 'GetVideoList')
+      video.invalidateDetail(sourceKey)
       dropDetailCache(sourceKey)
       poster.dropSource(sourceKey)
       video.dropFilterMeta(sourceKey)
@@ -42,6 +45,8 @@ function applyInvalidate(payload: { scope?: string; source_key?: string; vod_ids
       return
     case 'video':
       if (!sourceKey || vodIds.length === 0) return
+      requestPipelines.separateReads('GetVideoDetail', 'GetVideoList')
+      video.invalidateDetail(sourceKey, vodIds)
       dropDetailCache(sourceKey, vodIds)
       poster.dropSource(sourceKey, vodIds)
       invalidatePlaybackProbes(sourceKey, vodIds)

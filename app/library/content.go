@@ -6,6 +6,7 @@ import (
 	"fmt"
 	neturl "net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"cczjVideo/app/apperror"
@@ -155,7 +156,25 @@ func (s *Service) RefreshReadingToc(ctx context.Context, itemID, chapterID int) 
 	if err != nil || !s.claimTocRefresh(itemID, chapterID, detail) {
 		return detail, err
 	}
+	defer s.releaseCancelledRefresh(ctx, itemID)()
 	return s.RefreshToc(ctx, itemID)
+}
+
+// A newer refresh, including a successful manual one, owns its own clock.
+func (s *Service) releaseCancelledRefresh(ctx context.Context, id int) func() {
+	s.tocMu.Lock()
+	claimed := s.tocAttempts[id]
+	s.tocMu.Unlock()
+	return func() {
+		if ctx.Err() != context.Canceled {
+			return
+		}
+		s.tocMu.Lock()
+		defer s.tocMu.Unlock()
+		if s.tocAttempts[id] == claimed {
+			delete(s.tocAttempts, id)
+		}
+	}
 }
 
 func (s *Service) noteTocRefresh(itemID int) {
@@ -275,6 +294,62 @@ func (s *Service) RefreshChapterText(ctx context.Context, chapterID int) (*Chapt
 	return s.chapterText(ctx, chapterID, true)
 }
 
+// Only active chapters need a revision. A refresh separates subsequent reads
+// from an earlier cache hit and prevents the previous worker writing back.
+type contentRead struct {
+	refs           int // guarded by Service.contentMu
+	mu             sync.Mutex
+	revision       uint64
+	refreshReaders int
+}
+
+func (s *Service) beginContentRead(key string, refresh bool) (*contentRead, uint64, bool, func()) {
+	s.contentMu.Lock()
+	if s.contentReads == nil {
+		s.contentReads = make(map[string]*contentRead)
+	}
+	state := s.contentReads[key]
+	if state == nil {
+		state = &contentRead{}
+		s.contentReads[key] = state
+	}
+	state.refs++
+	s.contentMu.Unlock()
+
+	state.mu.Lock()
+	if refresh && state.refreshReaders == 0 {
+		state.revision++
+	}
+	revision, fresh := state.revision, refresh || state.refreshReaders > 0
+	if refresh {
+		state.refreshReaders++
+	}
+	state.mu.Unlock()
+	return state, revision, fresh, func() {
+		// A cancelled waiter may leave during a disk write. Keep the key
+		// registered until that commit has released the per-chapter lock.
+		state.mu.Lock()
+		if refresh {
+			state.refreshReaders--
+		}
+		state.mu.Unlock()
+		s.contentMu.Lock()
+		state.refs--
+		if state.refs == 0 {
+			delete(s.contentReads, key)
+		}
+		s.contentMu.Unlock()
+	}
+}
+
+func (r *contentRead) commit(ctx context.Context, revision uint64, write func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if revision == r.revision && ctx.Err() == nil {
+		write()
+	}
+}
+
 func (s *Service) chapterText(ctx context.Context, chapterID int, refresh bool) (*ChapterText, error) {
 	release := s.priority.begin()
 	defer release()
@@ -287,11 +362,15 @@ func (s *Service) chapterText(ctx context.Context, chapterID int, refresh bool) 
 		return nil, err
 	}
 	key := s.textCacheKey(resolved, row)
+	read, revision, fresh, finish := s.beginContentRead(key, refresh)
+	defer finish()
 	request := ctx
-	result, err := s.textReads.Do(ctx, key, func(ctx context.Context) (*ChapterText, error) {
+	result, err := s.textReads.Do(ctx, fmt.Sprintf("%s:%d", key, revision), func(ctx context.Context) (*ChapterText, error) {
 		ctx, _ = operation.OwnedContext(ctx, request, "reading.chapter_text", applog.Fields{"mode": row.kind, "source_key": row.sourceKey, "item_id": row.itemID, "chapter_id": chapterID})
-		if cached, checkedAt, ok := s.readTextCacheWithTime(key); ok && !refresh {
-			return &ChapterText{ChapterID: chapterID, Paragraphs: cached.Paragraphs, FromCache: true, Warnings: contentWarnings(cached), CheckedAt: checkedAt, Stale: checkedAt <= 0 || time.Since(time.Unix(checkedAt, 0)) > 24*time.Hour}, nil
+		if !fresh {
+			if cached, checkedAt, ok := s.readTextCacheWithTime(key); ok {
+				return &ChapterText{ChapterID: chapterID, Paragraphs: cached.Paragraphs, FromCache: true, Warnings: contentWarnings(cached), CheckedAt: checkedAt, Stale: checkedAt <= 0 || time.Since(time.Unix(checkedAt, 0)) > 24*time.Hour}, nil
+			}
 		}
 
 		chapter := &provider.Chapter{
@@ -302,13 +381,16 @@ func (s *Service) chapterText(ctx context.Context, chapterID int, refresh bool) 
 		if err != nil {
 			return nil, err
 		}
+		if content == nil || (!row.isVolume && len(content.Paragraphs) == 0) {
+			return nil, apperror.New(apperror.NotFound, "没有可读正文")
+		}
 		warnings := contentWarnings(content)
-		if refresh && len(warnings) > 0 {
+		if fresh && len(warnings) > 0 {
 			if previous, ok := s.readTextCache(key); ok && len(contentWarnings(previous)) == 0 {
 				return nil, apperror.New(apperror.Corrupt, "新正文存在异常，已保留原缓存")
 			}
 		}
-		s.writeTextCache(key, content)
+		read.commit(ctx, revision, func() { s.writeTextCache(key, content) })
 		return &ChapterText{ChapterID: chapterID, Paragraphs: content.Paragraphs, Warnings: warnings, CheckedAt: time.Now().Unix()}, nil
 	})
 	if err != nil {
@@ -525,18 +607,16 @@ func (s *Service) chapterPages(ctx context.Context, chapterID int, refresh bool)
 		return nil, err
 	}
 	key := s.textCacheKey(resolved, row)
-	s.pageMu.Lock()
-	if refresh {
-		s.pageEpoch++
-	}
-	epoch := s.pageEpoch
-	s.pageMu.Unlock()
-	flightKey := fmt.Sprintf("%s:%d", key, epoch)
+	read, revision, fresh, finish := s.beginContentRead(key+"#pages", refresh)
+	defer finish()
+	flightKey := fmt.Sprintf("%s:%d", key, revision)
 	request := ctx
 	result, err := s.pageReads.Do(ctx, flightKey, func(ctx context.Context) (*ChapterPages, error) {
 		ctx, _ = operation.OwnedContext(ctx, request, "reading.chapter_pages", applog.Fields{"mode": row.kind, "source_key": row.sourceKey, "item_id": row.itemID, "chapter_id": chapterID})
-		if cached, ok := s.readPagesCache(key); ok && !refresh {
-			return &ChapterPages{ChapterID: chapterID, Pages: s.proxyPages(cached, row, resolved), FromCache: true}, nil
+		if !fresh {
+			if cached, ok := s.readPagesCache(key); ok {
+				return &ChapterPages{ChapterID: chapterID, Pages: s.proxyPages(cached, row, resolved), FromCache: true}, nil
+			}
 		}
 
 		chapter := &provider.Chapter{
@@ -551,6 +631,9 @@ func (s *Service) chapterPages(ctx context.Context, chapterID int, refresh bool)
 		// reports/03:95 明确"不能默认 page URL 就是最终图片 URL"。
 		resolvedPages := make([]*provider.Page, 0, len(found))
 		for _, page := range found {
+			if page == nil {
+				continue
+			}
 			if page.ImageURL != "" {
 				resolvedPages = append(resolvedPages, page)
 				continue
@@ -568,13 +651,7 @@ func (s *Service) chapterPages(ctx context.Context, chapterID int, refresh bool)
 			page.ImageURL = imageURL
 			resolvedPages = append(resolvedPages, page)
 		}
-		// A slower request started before an explicit refresh must not restore an
-		// expired URL after the refreshed page list has been published.
-		s.pageMu.Lock()
-		if s.pageEpoch == epoch {
-			s.writePagesCache(key, resolvedPages)
-		}
-		s.pageMu.Unlock()
+		read.commit(ctx, revision, func() { s.writePagesCache(key, resolvedPages) })
 		return &ChapterPages{ChapterID: chapterID, Pages: s.proxyPages(resolvedPages, row, resolved)}, nil
 	})
 	if err != nil {

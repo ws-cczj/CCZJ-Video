@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isAndroidRuntime } from '../api/runtime'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ClearRecycleBin, GetRecycleBin, PurgeVideo, RestoreVideo } from '../api/app'
@@ -161,7 +162,7 @@ onMounted(() => {
       <Empty v-else-if="!items.length" :title="t('recycle.emptyTitle')" :description="t('recycle.emptyHint')" />
       <ul v-else class="row-list cczj-flex cczj-flex-col cczj-gap-3">
         <li v-for="item in items" :key="rowKey(item)" class="row cczj-flex cczj-items-center cczj-gap-7">
-          <RemoteImage :src="item.vod_pic" :alt="item.vod_name" class="poster" />
+          <RemoteImage loading="lazy" :poster-thumbnail="isAndroidRuntime()" :src="item.vod_pic" :alt="item.vod_name" class="poster" />
           <div class="info cczj-flex-1 cczj-min-w-0">
             <div class="name">{{ item.vod_name || t('common.unnamedVideo') }}</div>
             <div class="meta cczj-flex cczj-items-center cczj-gap-4 cczj-flex-wrap">

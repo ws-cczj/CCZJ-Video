@@ -27,7 +27,9 @@ func (a *App) stopOwnedWork(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (a *App) releaseRuntime() error {
+func (a *App) releaseRuntime() error { return a.releaseBeforeClose(nil) }
+
+func (a *App) releaseBeforeClose(beforeClose func()) error {
 	drainCtx, cancelDrain := context.WithTimeout(context.Background(), shutdownDrainTimeout)
 	drainErr := a.stopOwnedWork(drainCtx)
 	cancelDrain()
@@ -38,6 +40,9 @@ func (a *App) releaseRuntime() error {
 	blocked := errors.Join(drainErr, storageErr)
 	if a.databaseOpen {
 		if blocked == nil {
+			if beforeClose != nil && independentErr == nil {
+				beforeClose()
+			}
 			db.Close()
 			a.databaseOpen = false
 		} else {

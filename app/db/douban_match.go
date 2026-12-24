@@ -4,7 +4,6 @@ import (
 	"cczjVideo/app/applog"
 	"context"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -101,47 +100,6 @@ func hasSeasonSuffix(a, b string) bool {
 		lm := seasonSuffixPattern.FindString(longer)
 		sm := seasonSuffixPattern.FindString(shorter)
 		if lm != "" && sm != "" && lm != sm {
-			return true
-		}
-	}
-	return false
-}
-
-// metadataMatch 比对视频的关键元数据是否吻合
-// 要求年份相同，且导演或演员至少有一个非空交集
-func metadataMatch(yearA, directorA, actorA, yearB, directorB, actorB string) bool {
-	// 年份必须匹配（如果双方都有年份）
-	if yearA != "" && yearB != "" && yearA != yearB {
-		return false
-	}
-	// 导演或演员至少有一个交集
-	dirOverlap := hasCommonToken(directorA, directorB)
-	actOverlap := hasCommonToken(actorA, actorB)
-	return dirOverlap || actOverlap
-}
-
-// hasCommonToken 检查两个逗号/空格分隔的字符串是否有共同项
-func hasCommonToken(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	split := func(s string) []string {
-		s = strings.ReplaceAll(s, ",", "\x00")
-		s = strings.ReplaceAll(s, "/", "\x00")
-		return strings.Split(s, "\x00")
-	}
-	tokensA := split(strings.ToLower(a))
-	tokensB := split(strings.ToLower(b))
-	set := make(map[string]bool, len(tokensA))
-	for _, t := range tokensA {
-		t = strings.TrimSpace(t)
-		if t != "" {
-			set[t] = true
-		}
-	}
-	for _, t := range tokensB {
-		t = strings.TrimSpace(t)
-		if t != "" && set[t] {
 			return true
 		}
 	}

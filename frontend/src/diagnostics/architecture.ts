@@ -16,7 +16,7 @@ export function createPlayerTrace() {
   let closed = false
   return {
     id,
-    mediaChanged() { if (!closed) descriptor.media_loads++ },
+    mediaChanged() { if (!closed) descriptor.media_loads++; return descriptor.media_loads },
     close() {
       if (closed) return
       closed = true

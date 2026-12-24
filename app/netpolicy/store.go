@@ -122,3 +122,13 @@ func (s *Store) deferRequestHost(ctx context.Context, host string, now, next tim
 	}
 	return tx.Commit()
 }
+
+// Cancel only this reservation. A newer attempt and server limits have separate ownership.
+func (s *Store) cancelProbe(ctx context.Context, key string, until time.Time) error {
+	db, err := s.db()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM network_request_limits WHERE request_key=? AND next_at=?`, key, until.UnixMilli())
+	return err
+}

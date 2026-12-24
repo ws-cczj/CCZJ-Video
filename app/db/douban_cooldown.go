@@ -29,7 +29,7 @@ func SetDoubanCooldown(globalID int) error {
 
 func SetDoubanCooldownContext(ctx context.Context, globalID int) error {
 	cooldownUntil := time.Now().Add(doubanCooldownHours * time.Hour).Format(doubanCooldownFormat)
-	_, err := instance.ExecContext(ctx, `UPDATE global_video SET douban_cooldown_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+	_, err := instance.ExecContext(ctx, `UPDATE global_video SET douban_rating_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		cooldownUntil, globalID)
 	if err != nil {
 		applog.Error("[Douban] SetDoubanCooldown failed for global_id=%d: %v", globalID, err)

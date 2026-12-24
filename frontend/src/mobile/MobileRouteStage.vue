@@ -9,7 +9,7 @@ import { routeVisualActivityKey, routeWorkActivityKey, routeVisualMotionKey } fr
 import { sceneMotionKey } from '../motion/sceneTasks'
 import { useMotionStore } from '../stores/motion'
 import { captureDiagnosticContext, recordTimeline, type DiagnosticContext } from '../diagnostics/session'
-const props=withDefaults(defineProps<{mobile:boolean;cache?:string[];sections?:readonly string[]}>(),{cache:()=>[],sections:()=>[]})
+const props=withDefaults(defineProps<{mobile:boolean;wallpaper?:boolean;cache?:string[];sections?:readonly string[]}>(),{cache:()=>[],sections:()=>[]})
 const secondaryCache=computed(()=>props.mobile?[...props.cache,'Detail']:props.cache)
 const router=useRouter(),route=useRoute(),transitionName=ref('cczj-mobile-route-forward')
 const motion=useMotionStore()
@@ -25,7 +25,8 @@ let offset=0,dragFrame:number|undefined
 let gestureWidth=1
 const dragging=computed(()=>!!dragFrom.value)
 const movingScenes=shallowReactive(new Set<Element>())
-provide(sceneMotionKey,computed(()=>movingScenes.size>0||dragging.value||settling.value||committing.value))
+const sceneMoving = computed(() => movingScenes.size > 0 || dragging.value || settling.value || committing.value)
+provide(sceneMotionKey, sceneMoving)
 const backdropElement=ref<HTMLElement>()
 const viewportElement=ref<HTMLElement>()
 // Complete a peer slide before admitting another peer navigation. Newer
@@ -44,6 +45,7 @@ const removePeerGuard=router.beforeEach((to,from)=>{
 })
 const bars=useBackdropSystemBars(backdropElement,()=>routeScreenKey(route),()=>route.name==='player')
 function backdropStyle():Record<string,string> {
+ if (!props.wallpaper) return { width: '100%', height: '100%', transform: 'none' }
  const origin=routeBackdropFocus(route.path,String(route.query.group||''))
  const target=previewPath.value?routeBackdropFocus(previewPath.value):origin
  const fraction=dragging.value?Math.min(1,Math.abs(offset)/gestureWidth):0
@@ -71,7 +73,6 @@ function move(distance:number):void {
   })
 }
 function applyDragStyles():void {
-    const backdropTransform=backdropStyle().transform
     const children=viewportElement.value?.children
     for(let index=0;children&&index<children.length;index++){
       const element=children[index]
@@ -80,14 +81,17 @@ function applyDragStyles():void {
       if(transform!==undefined&&element.style.transform!==transform)element.style.transform=transform
     }
     const backdrop=backdropElement.value
-    if(backdrop)backdrop.style.transform=backdropTransform
+    if (backdrop && props.wallpaper) {
+      const transform = backdropStyle().transform
+      if (backdrop.style.transform !== transform) backdrop.style.transform = transform
+    }
     if(!settling.value)bars.move(dragFrom.value,previewPath.value||dragFrom.value,Math.abs(offset)/gestureWidth)
 }
 function reducedPages():boolean {return !motion.allows('pages')}
-async function preview(path:string,edge:number):Promise<void> {
+async function preview(path:string,edge:number,width:number):Promise<void> {
   previewEdge.value=edge
   if(path===previewPath.value&&dragFrom.value)return preparing
-  if(!dragFrom.value){gestureWidth=Math.max(1,innerWidth);dragFrom.value=route.path}
+  if (!dragFrom.value) { gestureWidth = Math.max(1, width); dragFrom.value = route.path }
   previewPath.value=path;const token=++revision
   if(!path||entries.has(path)){preparing=undefined;return}
   const pending=loadRouteLocation(router.resolve(path)).then(async loaded=>{
@@ -138,7 +142,7 @@ async function settle(path?:string):Promise<void> {
   committing.value=false
   notifyScroll()
 }
-const swipe=useTabSwipe(()=>props.mobile,{preview:(path,edge)=>void preview(path,edge),move,settle})
+const swipe=useTabSwipe(()=>props.mobile,{preview:(path,edge,width)=>void preview(path,edge,width),move,settle})
 watch(router.currentRoute,()=>{
   visualNavigation={began:performance.now(),context:captureDiagnosticContext()}
   const fromPath=previous.path
@@ -157,15 +161,25 @@ watch(router.currentRoute,()=>{
     secondary.value={...route}
   }
   previous={...route} as RouteLocationNormalizedLoaded;position=next
+  const navigation = visualNavigation
   if(props.mobile&&!committing.value)void nextTick(()=>{
-    if(route.path===fromPath)return
+    if(!alive || navigation !== visualNavigation || route.path===fromPath)return
     if(reducedPages()||readerChange.value){bars.finish();return}
     const entering=Array.from(viewportElement.value?.children||[]).find(element=>element instanceof HTMLElement&&element.dataset.path===route.path)
     if(entering instanceof HTMLElement)bars.settle(fromPath,route.path,entering)
+    else bars.finish()
   })
 },{flush:'sync',immediate:true})
 const name=computed(()=>transitionName.value)
-const sceneTimings=new Map<Element,{began:number;context:DiagnosticContext;frame:number;mount:number;delay?:number}>()
+interface SceneTiming {
+  began: number
+  context: DiagnosticContext
+  frame: number
+  mount: number
+  delay?: number
+  nextGap?: number
+}
+const sceneTimings = new Map<Element, SceneTiming>()
 function tabVisible(path:string):boolean {return (primary(route.path,route.query)&&route.path===path)||(dragging.value&&(path===previewPath.value||path===dragFrom.value))}
 function tabStyle(path:string):Record<string,string>|undefined {
   if(!dragging.value)return
@@ -183,6 +197,8 @@ const runningEntrances=new WeakMap<Element,Set<CSSAnimation>>()
 function rememberAnimation(target:Element,name:string):void {
   const names=seenEntrances.get(target)||new Set<string>()
   names.add(name);seenEntrances.set(target,names)
+  // Only nodes that already played an entrance opt out on reattachment.
+  target.setAttribute('data-route-entered', '')
 }
 function trackEntrance(event:AnimationEvent):void {
   if(!props.mobile||!(event.target instanceof Element)||!entranceName.test(event.animationName))return
@@ -193,7 +209,7 @@ function trackEntrance(event:AnimationEvent):void {
   const running=runningEntrances.get(root)||new Set<CSSAnimation>()
   for(const animation of target.getAnimations()){
     if(!(animation instanceof CSSAnimation)||animation.animationName!==event.animationName)continue
-    if(dragging.value||committing.value||seenEntrances.get(target)?.has(event.animationName)){
+    if(sceneMoving.value||seenEntrances.get(target)?.has(event.animationName)){
       if(Number.isFinite(animation.effect?.getComputedTiming().endTime))animation.finish()
       rememberAnimation(target,event.animationName)
     }else running.add(animation)
@@ -223,7 +239,7 @@ function scene(view:VNode):Component {
       const shown=shallowReactive({...sceneProps.location}) as RouteLocationNormalizedLoaded
       const visible=ref(true)
       provide(routeVisualActivityKey,visible)
-      provide(routeVisualMotionKey,computed(()=>props.mobile&&(dragging.value||committing.value)))
+      provide(routeVisualMotionKey, computed(() => props.mobile && sceneMoving.value))
       // Query updates change this screen's data without deactivating its work.
       provide(routeWorkActivityKey,computed(()=>routeScreenKey(router.currentRoute.value)===routeScreenKey(shown)))
       watch(()=>sceneProps.location,value=>Object.assign(shown,value),{flush:'sync'})
@@ -242,11 +258,22 @@ function notifyScroll():void {
   scrollFrame=requestAnimationFrame(()=>{scrollFrame=undefined;if(alive)window.dispatchEvent(new Event('cczj:route-scroll-container'))})
 }
 function enterScene(element:Element):void {
-  if(!props.mobile&&motion.allows('pages')){
+  if (motion.allows('pages') && !dragging.value && !committing.value && !readerChange.value &&
+      element.getAttribute('data-screen') === routeScreenKey(route)) {
     finishSceneTiming(element,true)
-    const timing={...visualNavigation,mount:performance.now()-visualNavigation.began,frame:0,delay:undefined as number|undefined}
-    sceneTimings.set(element,timing)
-    timing.frame=requestAnimationFrame(()=>{timing.frame=0;timing.delay=performance.now()-timing.began})
+    const timing: SceneTiming = { ...visualNavigation, mount: performance.now() - visualNavigation.began, frame: 0 }
+    sceneTimings.set(element, timing)
+    timing.frame = requestAnimationFrame(first => {
+      timing.frame = 0
+      timing.delay = performance.now() - timing.began
+      // A single adjacent pair captures stalls near entry without a frame loop.
+      if (props.mobile && sceneTimings.get(element) === timing) {
+        timing.frame = requestAnimationFrame(second => {
+          timing.frame = 0
+          timing.nextGap = second - first
+        })
+      }
+    })
   }
   restoreEntrances(element)
 }
@@ -254,7 +281,16 @@ function finishSceneTiming(element:Element,cancelled=false):void {
   const timing=sceneTimings.get(element)
   if(timing){
     sceneTimings.delete(element);if(timing.frame)cancelAnimationFrame(timing.frame)
-    recordTimeline('route',{name:'visual_transition',outcome:cancelled?'cancelled':'success',duration_ms:performance.now()-timing.began,data:{mount_ms:timing.mount,...(timing.delay===undefined?{}:{frame_delay_ms:timing.delay})}},timing.context)
+    recordTimeline('route', {
+      name: 'visual_transition',
+      outcome: cancelled ? 'cancelled' : 'success',
+      duration_ms: performance.now() - timing.began,
+      data: {
+        mobile: props.mobile, mount_ms: timing.mount,
+        ...(timing.delay === undefined ? {} : { frame_delay_ms: timing.delay }),
+        ...(timing.nextGap === undefined ? {} : { first_gap_ms: timing.nextGap }),
+      },
+    }, timing.context)
   }
 }
 function enteredScene(element:Element):void {endSceneMotion(element);finishSceneTiming(element);notifyScroll()}
@@ -308,14 +344,14 @@ function enterTab(element:Element):void {
   if(primary(route.path,route.query)&&element.getAttribute('data-path')===route.path)activate(element)
   else {deactivate(element);const visible=sceneVisibility.get(element);if(visible)visible.value=true}
 }
-function finishEnter(element:Element):void {endSceneMotion(element);notifyScroll()}
+function finishEnter(element:Element):void {endSceneMotion(element);finishSceneTiming(element);notifyScroll()}
 onMounted(notifyScroll)
 onBeforeUnmount(()=>{removePeerGuard();releasePeerNavigation?.(false);for(const element of sceneTimings.keys())finishSceneTiming(element,true);alive=false;revision++;finishSettle?.();movingScenes.clear();cancelDragFrame();cancelPaint();if(scrollFrame!==undefined)cancelAnimationFrame(scrollFrame)})
 </script>
 <template><div class="cczj-mobile-route-stage" :class="{'cczj-mobile-shared-backdrop':mobile,'cczj-mobile-tab-dragging':dragging,'cczj-mobile-tab-settling':settling}" @touchstart.passive="swipe.touchStart" @touchend.passive="swipe.touchEnd" @touchcancel.passive="swipe.cancel" @click.capture="swipe.click($event)" @animationstart.capture="trackEntrance" @animationend.capture="rememberEntrance" @animationcancel.capture="rememberEntrance">
  <div v-if="mobile" ref="backdropElement" class="cczj-mobile-route-backdrop" aria-hidden="true" :style="backdropStyle()" />
  <div ref="viewportElement" class="cczj-mobile-route-viewport">
-  <template v-for="entry in primaryEntries" :key="entry.path"><router-view :route="entry" v-slot="{Component}"><Transition :name="name" :appear="routeScreenKey(entry)!==initialScreen" :css="motion.allows('pages')&&!dragging&&!committing&&!readerChange" @before-enter="enterTab" @enter="restoreEntrances" @before-leave="beginLeave" @after-leave="finishLeave" @after-enter="finishEnter" @enter-cancelled="cancelScene" @leave-cancelled="cancelScene"><KeepAlive><component v-if="Component&&tabVisible(entry.path)" :is="scene(Component)" :key="entry.path" :view="Component" :location="entry" :frame="$slots.default" :class="{'cczj-mobile-route-current':primary(route.path,route.query)&&entry.path===route.path,'cczj-mobile-route-preview':dragging&&entry.path===previewPath&&entry.path!==route.path}" :style="tabStyle(entry.path)" @vue:mounted="syncTab" @vue:updated="syncTab" /></KeepAlive></Transition></router-view></template>
+  <template v-for="entry in primaryEntries" :key="entry.path"><router-view :route="entry" v-slot="{Component}"><Transition :name="name" :appear="routeScreenKey(entry)!==initialScreen" :css="motion.allows('pages')&&!dragging&&!committing&&!readerChange" @before-enter="enterTab" @enter="enterScene" @before-leave="beginLeave" @after-leave="finishLeave" @after-enter="finishEnter" @enter-cancelled="cancelScene" @leave-cancelled="cancelScene"><KeepAlive><component v-if="Component&&tabVisible(entry.path)" :is="scene(Component)" :key="entry.path" :view="Component" :location="entry" :frame="$slots.default" :class="{'cczj-mobile-route-current':primary(route.path,route.query)&&entry.path===route.path,'cczj-mobile-route-preview':dragging&&entry.path===previewPath&&entry.path!==route.path}" :style="tabStyle(entry.path)" @vue:mounted="syncTab" @vue:updated="syncTab" /></KeepAlive></Transition></router-view></template>
   <router-view v-if="!mobile||!primary(secondary.path,secondary.query)" :route="secondary" v-slot="{Component}"><Transition :name="name" :appear="mobile && routeScreenKey(secondary)!==initialScreen" :css="motion.allows('pages')&&!chapterChange&&!readerChange" @before-enter="beginEnter" @enter="enterScene" @before-leave="beginLeave" @after-leave="finishLeave" @after-enter="enteredScene" @enter-cancelled="cancelScene" @leave-cancelled="cancelScene"><KeepAlive :include="secondaryCache" :max="mobile ? 1 : undefined"><component v-if="Component&&(!mobile||!primary(route.path,route.query))" :is="scene(Component)" :key="secondaryInstanceKey" :view="Component" :location="secondary" :frame="$slots.default" /></KeepAlive></Transition></router-view>
  </div>
  <slot name="navigation" :route="route" />

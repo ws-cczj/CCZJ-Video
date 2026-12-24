@@ -297,9 +297,7 @@ func mergeReadingBackup(ctx context.Context, tx *sqlx.Tx, backup *BackupReading)
 		}
 		n, _ := result.RowsAffected()
 		applied += int(n)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO reading_state_imports(kind,imported_at) VALUES(?,?) ON CONFLICT DO NOTHING`, strings.TrimSpace(r.Kind), time.Now().UnixMilli()); err != nil {
-			return 0, err
-		}
+		// Only ReadingStateStore.Load can acknowledge the browser migration.
 	}
 	return applied, nil
 }

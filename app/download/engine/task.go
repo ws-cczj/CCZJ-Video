@@ -46,6 +46,7 @@ type ChunkProgress struct {
 
 // downloadTask 内部状态
 type downloadTask struct {
+	replacement       *downloadservice.Replacement
 	operation         context.Context
 	mu                sync.Mutex
 	status            Status

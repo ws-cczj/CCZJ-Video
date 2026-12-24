@@ -6,6 +6,7 @@ import (
 	"cczjVideo/app/netaddress"
 	"cczjVideo/app/netpolicy"
 	"cczjVideo/app/netstats"
+	"cczjVideo/app/workflight"
 	"context"
 	"encoding/base64"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -27,7 +27,10 @@ const (
 // Service owns proxy networking policy and request pacing.
 type Service struct {
 	client       *http.Client
-	mu           sync.Mutex
+	turn         chan struct{}
+	reads        *workflight.Group[imageRead]
+	cards        *workflight.Group[imageRead]
+	posterSlots  chan struct{}
 	lastCall     time.Time
 	images       *imageStore
 	posterResize chan struct{}
@@ -40,22 +43,43 @@ func (s *Service) SetMaintenanceLauncher(launch func(string, func(context.Contex
 // NewService creates an image proxy with conservative transport timeouts.
 // imageCacheDir 给出海报磁盘副本的根目录；传 nil 表示不落盘（单测用的就是这条）。
 func NewService(imageCacheDir func() string) *Service {
-	return &Service{images: newImageStore(imageCacheDir), posterResize: make(chan struct{}, 1), client: &http.Client{
-		Timeout: 30 * time.Second,
-		// 只统计真的出了网的图片：命中磁盘缓存和前端 imageProxyCache 时根本不会走到这里，
-		// 所以这一类的次数是「图片 miss」而不是「图片请求总数」。
-		Transport: netpolicy.WrapTransport(string(netstats.CategoryImage), netstats.WrapTransport(netstats.CategoryImage, &http.Transport{
-			MaxIdleConns:        20,
-			IdleConnTimeout:     60 * time.Second,
-			TLSHandshakeTimeout: 15 * time.Second,
-			DialContext:         SafeDialContext,
-		})),
-		// Redirects must be validated one hop at a time. Let fetch do that
-		// explicitly rather than allowing net/http to follow an unchecked URL.
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}
+	return NewPosterService(context.Background(), imageCacheDir)
+}
+
+func NewPosterService(owner context.Context, imageCacheDir func() string) *Service {
+	return &Service{
+		turn:         make(chan struct{}, 1),
+		posterSlots:  make(chan struct{}, 4),
+		reads:        workflight.New[imageRead](owner, 96),
+		cards:        workflight.New[imageRead](owner, 64),
+		images:       newImageStore(imageCacheDir),
+		posterResize: make(chan struct{}, 1),
+		client: &http.Client{
+			Timeout: 30 * time.Second,
+			// 只统计真的出了网的图片：命中磁盘缓存和前端 imageProxyCache 时根本不会走到这里，
+			// 所以这一类的次数是「图片 miss」而不是「图片请求总数」。
+			Transport: netpolicy.WrapTransport(string(netstats.CategoryImage), netstats.WrapTransport(netstats.CategoryImage, &http.Transport{
+				MaxIdleConns:        20,
+				IdleConnTimeout:     60 * time.Second,
+				TLSHandshakeTimeout: 15 * time.Second,
+				DialContext:         SafeDialContext,
+			})),
+			// Redirects must be validated one hop at a time. Let fetch do that
+			// explicitly rather than allowing net/http to follow an unchecked URL.
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}}
+}
+
+func (s *Service) Close(ctx context.Context) error {
+	cardErr := s.cards.Close(ctx)
+	readErr := s.reads.Close(ctx)
+	s.client.CloseIdleConnections()
+	if cardErr != nil {
+		return cardErr
+	}
+	return readErr
 }
 
 // ImageContext fetches an image using the caller's cancellation context.
@@ -71,23 +95,42 @@ func (s *Service) imageBytes(ctx context.Context, urlStr string) ([]byte, string
 	if strings.TrimSpace(urlStr) == "" {
 		return nil, "", apperror.New(apperror.Validation, "url is empty")
 	}
+	result, err := s.reads.Do(ctx, urlStr, func(worker context.Context) (imageRead, error) {
+		data, mime, err := s.readPoster(worker, urlStr)
+		return imageRead{data: data, contentType: mime}, err
+	})
+	return result.data, result.contentType, err
+}
+
+func (s *Service) readPoster(ctx context.Context, urlStr string) ([]byte, string, error) {
 	originalURL := urlStr
-	if strings.Contains(urlStr, "s_ratio_poster") {
-		urlStr = strings.Replace(urlStr, "s_ratio_poster", "l_ratio_poster", 1)
-	}
+	urlStr = strings.Replace(urlStr, "s_ratio_poster", "l_ratio_poster", 1)
 	// 请求发出去的是加工过的 URL（高清、可抓的镜像），磁盘副本仍然按前端给的那个 URL 记账：
 	// 同一个 URL 拿到的图不会自己变，换封面是换 URL，所以命中即可直接端回去，一次网都不出。
 	if data, contentType, ok := s.images.read(originalURL); ok {
 		return data, contentType, nil
 	}
-	if !s.images.allow(originalURL) {
-		return nil, "", apperror.New(apperror.Unavailable, "image fetch is cooling down after a previous failure")
+	if remaining := s.images.retrySeconds(originalURL); remaining > 0 {
+		return nil, "", &apperror.Error{Code: apperror.Unavailable, Message: "图片暂时不可用", RetryAfterSeconds: remaining}
 	}
+	// Bound network work separately from disk hits and derivative generation.
+	select {
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	case s.posterSlots <- struct{}{}:
+	}
+	defer func() { <-s.posterSlots }()
 	data, contentType, err := s.fetchPoster(ctx, urlStr, originalURL)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !apperror.Is(err, apperror.Cancelled) && !apperror.Is(err, apperror.Storage) && apperror.Public(err).RetryAfterSeconds == 0 {
 			s.images.noteFailure(originalURL)
+			if remaining := s.images.retrySeconds(originalURL); remaining > 0 {
+				return nil, "", &apperror.Error{Code: apperror.Unavailable, Message: "图片加载失败", Cause: err, RetryAfterSeconds: remaining}
+			}
 		}
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	s.images.write(originalURL, data, contentType)
@@ -105,6 +148,9 @@ func (s *Service) fetchPoster(ctx context.Context, requestURL, originalURL strin
 		data, contentType, err := s.withRetry(ctx, candidate)
 		if err == nil {
 			return data, contentType, nil
+		}
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
 		lastErr = err
 	}
@@ -173,8 +219,15 @@ func (s *Service) withRetry(ctx context.Context, urlStr string) ([]byte, string,
 }
 
 func (s *Service) waitForTurn(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.turn <- struct{}{}:
+	}
+	defer func() { <-s.turn }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if elapsed := time.Since(s.lastCall); elapsed < minRequestGap {
 		if err := waitContext(ctx, minRequestGap-elapsed); err != nil {
 			return err

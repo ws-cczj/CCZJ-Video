@@ -150,6 +150,21 @@ func (a *Engine) Start(ctx context.Context, req Request) (*Status, error) {
 			duplicate = existing
 		}
 	}
+	if duplicate != nil && downloadPathKey(duplicate.snapshot().SavePath) != downloadPathKey(savePath) {
+		return nil, apperror.New(apperror.Conflict, "相同链接已有其他下载目标，请先处理原任务")
+	}
+	var replacement *downloadservice.Replacement
+	if info, statErr := os.Lstat(savePath); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return nil, apperror.New(apperror.Conflict, "下载目标不是普通文件")
+		}
+		if !req.Force {
+			return nil, apperror.New(apperror.DownloadDuplicate, "目标文件已存在")
+		}
+		replacement = &downloadservice.Replacement{Size: info.Size(), Modified: info.ModTime().UnixNano()}
+	} else if !os.IsNotExist(statErr) {
+		return nil, apperror.Wrap(apperror.Storage, statErr, "无法检查下载目标")
+	}
 	if duplicate != nil {
 		if !req.Force {
 			return nil, apperror.New(apperror.DownloadDuplicate, "链接或目标文件已有下载任务，是否覆盖？")
@@ -179,11 +194,6 @@ func (a *Engine) Start(ctx context.Context, req Request) (*Status, error) {
 		if !exists || current != duplicate || current.run != run {
 			return nil, apperror.New(apperror.Conflict, "旧任务已变化，请重新操作")
 		}
-		for _, path := range []string{old.SavePath, old.SavePath + ".part", directManifestPath(old.SavePath + ".part")} {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return nil, apperror.Wrap(apperror.Storage, err, "清理覆盖文件失败")
-			}
-		}
 		if err := a.store.Delete(ctx, old.TaskId); err != nil {
 			return nil, apperror.Wrap(apperror.Storage, err, "移除旧下载记录失败")
 		}
@@ -200,11 +210,13 @@ func (a *Engine) Start(ctx context.Context, req Request) (*Status, error) {
 	}
 	// Unregistered files also require explicit overwrite intent. A leftover .part
 	// has no trustworthy URL identity after its task record has been removed.
-	for _, path := range []string{savePath, savePath + ".part", directManifestPath(savePath + ".part")} {
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
+	for _, path := range []string{savePath + ".part", directManifestPath(savePath + ".part")} {
+		if info, err := os.Lstat(path); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
 			return nil, apperror.Wrap(apperror.Storage, err, "检查下载文件失败")
+		} else if !info.Mode().IsRegular() {
+			return nil, apperror.New(apperror.Conflict, "临时下载目标不是普通文件")
 		}
 		if !req.Force {
 			return nil, apperror.New(apperror.DownloadDuplicate, "目标已有文件，是否覆盖？")
@@ -216,7 +228,7 @@ func (a *Engine) Start(ctx context.Context, req Request) (*Status, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, apperror.Wrap(apperror.Storage, err, "创建下载目录失败")
 	}
-	t := &downloadTask{operation: a.attemptContext(ctx, req.TaskId), isM3u8: downloadservice.IsHLSURL(req.Url), status: Status{
+	t := &downloadTask{replacement: replacement, operation: a.attemptContext(ctx, req.TaskId), isM3u8: downloadservice.IsHLSURL(req.Url), status: Status{
 		TaskId: req.TaskId, Url: req.Url, Filename: filename, SavePath: savePath, Status: "queued", StartTime: time.Now().Unix(),
 	}}
 	a.tasks.Add(req.TaskId, t)

@@ -205,6 +205,7 @@ export const SaveWatchHistory = bind('SaveWatchHistory', bindings.SaveWatchHisto
 export const ScheduleInstallOnExit = bind('ScheduleInstallOnExit', bindings.ScheduleInstallOnExit)
 export const SchemaNotice = bind('SchemaNotice', bindings.SchemaNotice)
 export const SearchSource = bind('SearchSource', bindings.SearchSource)
+export const SearchSourceCatalog = bind('SearchSourceCatalog', bindings.SearchSourceCatalog)
 export const SearchSourceRequest = bind('SearchSourceRequest', bindings.SearchSourceRequest)
 export const SearchVideos = bind('SearchVideos', bindings.SearchVideos)
 export const SetAllowPrivateNetwork = bind('SetAllowPrivateNetwork', bindings.SetAllowPrivateNetwork)

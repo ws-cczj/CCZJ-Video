@@ -23,3 +23,15 @@ func (a *App) serveMobileMediaEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 }
+
+// Mobile image requests bypass the desktop asset middleware. Attach the same
+// mode cancellation before joining shared poster work.
+func (a *App) servePosterCard(w http.ResponseWriter, r *http.Request) {
+	ctx, release, err := a.requestContext(r.Context())
+	if err != nil {
+		http.Error(w, "Mode temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
+	a.proxy.ServePosterCard(w, r.WithContext(ctx))
+}

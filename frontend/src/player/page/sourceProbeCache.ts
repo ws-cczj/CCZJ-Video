@@ -30,6 +30,7 @@ export const discovery = new Map<string, DiscoveryEntry>()
 export const quality = new Map<string, QualityEntry>()
 export const invalidation = shallowRef<{ sourceKey: string; vodIds?: readonly string[] }>()
 export const sourceIdentity = (sourceKey: string, vodId: string) => JSON.stringify([sourceKey, vodId])
+export const qualityKey = (sourceKey: string, vodId: string, episode: number) => JSON.stringify([sourceKey, vodId, episode])
 const workIdentity = (item: MediaIdentity) => item.globalId && item.globalId > 0
   ? JSON.stringify(['global', item.globalId])
   : sourceIdentity(item.sourceKey, item.vodId)

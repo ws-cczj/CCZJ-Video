@@ -19,6 +19,7 @@ import (
 )
 
 type Error struct {
+	cause       error
 	SourceKey   string       `json:"source_key"`
 	GlobalID    int64        `json:"global_id"`
 	SourceVodID string       `json:"source_vod_id"`
@@ -28,6 +29,7 @@ type Error struct {
 	Fallback    *model.Video `json:"-"`
 }
 
+func (e *Error) Unwrap() error { return e.cause }
 func (e *Error) Error() string { return e.Message }
 
 type Result struct {
@@ -243,8 +245,19 @@ func (s *Service) fetchShared(waiter, request context.Context, catalog *db.Catal
 			return nil, run.Err()
 		}
 		ttl := s.ttlNow()
+		var snapshot *Result
+		var size int64
+		if err == nil {
+			size = resultSize(result) + int64(len(key))
+			if size <= s.maxBytes {
+				snapshot = cloneResult(result)
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if err := run.Err(); err != nil {
+			return nil, err
+		}
 		if err == nil {
 			s.fetchOK++
 		} else {
@@ -253,7 +266,7 @@ func (s *Service) fetchShared(waiter, request context.Context, catalog *db.Catal
 		// Invalidation can race HTTP. Never publish into a newer catalog generation.
 		if revision == s.revision {
 			if err == nil {
-				s.putCache(key, cloneResult(result), ttl)
+				s.putCache(key, snapshot, size, ttl)
 			} else if stale, ok := s.cache[key]; ok && stale.result != nil {
 				stale.expires = time.Now().Add(ttl)
 				s.cache[key] = stale
@@ -310,24 +323,56 @@ func cloneError(err error) error {
 	return err
 }
 
+// Estimate retained strings and structures without serialising the response.
+// cloneResult copies both the legacy first list and every line's episode list.
 func resultSize(r *Result) int64 {
-	if r == nil || r.Video == nil {
+	if r == nil {
 		return 0
 	}
-	v := r.Video
-	n := len(v.VodName) + len(v.VodPic) + len(v.VodRemarks) + len(v.VodContent) + len(v.VodActor) + len(v.VodDirector) + len(v.VodPlayUrl) + len(v.VodDownUrl)
-	for _, ep := range r.Episodes {
-		if ep != nil {
-			n += len(ep.EpName) + len(ep.EpUrl) + 32
+	n := int64(256)
+	if v := r.Video; v != nil {
+		n += int64(768 + len(v.VodId) + len(v.TypeId) + len(v.TypeName) + len(v.VodName) +
+			len(v.VodClass) + len(v.VodLang) + len(v.VodActor) + len(v.VodArea) + len(v.VodContent) +
+			len(v.VodPic) + len(v.VodDirector) + len(v.VodFrom) + len(v.VodRemarks) + len(v.VodTime) +
+			len(v.VodYear) + len(v.VodPlayUrl) + len(v.VodDownUrl) + len(v.VodDoubanId) + len(v.VodDoubanScore) +
+			len(v.VodHits) + len(v.VodHitsDay) + len(v.VodHitsWeek) + len(v.VodHitsMonth) + len(v.VodPubdate) +
+			len(v.VodVersion) + len(v.VodState) + len(v.VodScore) + len(v.VodScoreAll) + len(v.VodScoreNum) +
+			len(v.VodIsEnd) + len(v.VodPlayFrom) + len(v.VodPlayNote) + len(v.VodLetter) + len(v.VodTag) +
+			len(v.VodSub) + len(v.VodEn))
+	}
+	if c := r.Catalog; c != nil {
+		n += int64(224 + len(c.SourceKey) + len(c.SourceVodID) + len(c.SourceTypeID) + len(c.TypeName) +
+			len(c.VodName) + len(c.VodPic) + len(c.VodRemarks) + len(c.VodYear) + len(c.VodArea) +
+			len(c.VodTime) + len(c.LifecycleState))
+	}
+	countEpisodes := func(episodes []*model.Episode) {
+		n += int64(len(episodes)) * 64
+		for _, ep := range episodes {
+			if ep != nil {
+				n += int64(len(ep.EpName) + len(ep.EpUrl))
+			}
 		}
 	}
-	return int64(n + 256)
+	countEpisodes(r.Episodes)
+	for _, line := range r.Lines {
+		if line != nil {
+			n += int64(56 + len(line.Name))
+			countEpisodes(line.Episodes)
+		}
+	}
+	return n
 }
-func (s *Service) putCache(key string, result *Result, ttl time.Duration) {
-	now, size := time.Now(), resultSize(result)
+
+func (s *Service) putCache(key string, result *Result, size int64, ttl time.Duration) {
 	if old, ok := s.cache[key]; ok {
 		s.cacheBytes -= old.bytes
+		delete(s.cache, key)
 	}
+	// An oversized refresh supersedes its old entry, but must not evict unrelated titles.
+	if result == nil || size > s.maxBytes {
+		return
+	}
+	now := time.Now()
 	s.cache[key] = cacheEntry{result: result, expires: now.Add(ttl), created: now, bytes: size}
 	s.cacheBytes += size
 	for len(s.cache) > s.maxEntries || s.cacheBytes > s.maxBytes {
@@ -393,13 +438,18 @@ func (s *Service) fetchContext(ctx context.Context, catalog *db.CatalogItem) (*R
 		}
 		last = fetchErr
 		retryable = isRetryable(fetchErr)
-		if !retryable || attempt == 3 {
+		if !retryable || attempt == 3 || apperror.Public(fetchErr).RetryAfterSeconds > 0 || apperror.Is(fetchErr, apperror.RateLimited) {
 			break
 		}
 		delay := s.retryDelay(attempt)
 		var httpErr *collect.HTTPError
-		if errors.As(fetchErr, &httpErr) && httpErr.RetryAfter > delay {
-			delay = httpErr.RetryAfter
+		if errors.As(fetchErr, &httpErr) && httpErr.RetryAfter > 0 {
+			code := apperror.Unavailable
+			if httpErr.StatusCode == 429 {
+				code = apperror.RateLimited
+			}
+			last = &apperror.Error{Code: code, Message: "源站要求稍后重试", RetryAfterSeconds: int((min(24*time.Hour, httpErr.RetryAfter) + time.Second - 1) / time.Second), Cause: fetchErr}
+			break
 		}
 		select {
 		case <-time.After(delay):
@@ -410,7 +460,7 @@ func (s *Service) fetchContext(ctx context.Context, catalog *db.CatalogItem) (*R
 	// Return a safe catalog-only degradation: no historical details or URLs.
 	fallback := &model.Video{VodId: model.FlexibleString(catalog.SourceVodID), GlobalId: catalog.GlobalID, VodName: catalog.VodName, VodPic: catalog.VodPic, VodRemarks: catalog.VodRemarks, VodYear: catalog.VodYear, VodArea: catalog.VodArea, TypeName: catalog.TypeName, TypeId: model.FlexibleString(catalog.SourceTypeID)}
 	db.EnrichVideoWithDoubanByGlobalID(fallback, catalog.GlobalID)
-	return &Result{Video: fallback, Catalog: catalog}, &Error{SourceKey: catalog.SourceKey, GlobalID: catalog.GlobalID, SourceVodID: catalog.SourceVodID, Attempts: attempts, Retryable: retryable, Message: fmt.Sprintf("detail request failed: %v", last), Fallback: fallback}
+	return &Result{Video: fallback, Catalog: catalog}, &Error{cause: last, SourceKey: catalog.SourceKey, GlobalID: catalog.GlobalID, SourceVodID: catalog.SourceVodID, Attempts: attempts, Retryable: retryable, Message: fmt.Sprintf("detail request failed: %v", last), Fallback: fallback}
 }
 
 // firstLineEpisodes 取首条线路的集表，填进 Result.Episodes 兼容只认单线路的调用方。

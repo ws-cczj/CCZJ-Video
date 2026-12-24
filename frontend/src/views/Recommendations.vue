@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isAndroidRuntime } from '../api/runtime'
 defineOptions({ name: 'Recommendations' })
 import { ref, computed, onMounted } from 'vue'
 import { tr } from '../locales'
@@ -98,7 +99,7 @@ onMounted(async () => {
         @click="openVideo(item)"
       >
         <div class="rec-cover">
-          <RemoteImage v-if="item.vod_pic" :src="item.vod_pic" :alt="item.vod_name" loading="lazy" />
+          <RemoteImage :poster-thumbnail="isAndroidRuntime()" v-if="item.vod_pic" :src="item.vod_pic" :alt="item.vod_name" loading="lazy" />
           <div v-else class="rec-cover-empty">
             <Icon name="film" :size="28" />
           </div>

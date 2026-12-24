@@ -3,7 +3,6 @@ package danmaku
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"html"
@@ -318,23 +317,6 @@ func decodeIQXML(raw []byte) ([]Item, int, error) {
 		return nil, skipped, schemaError(fmt.Errorf("invalid IQ XML items"))
 	}
 	return sorted(items), skipped, nil
-}
-
-// Cache decoding is validated independently from TypeScript or SQL types.
-func decodeItems(raw []byte) ([]Item, error) {
-	var items []Item
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, err
-	}
-	if len(items) > MaxSegmentItems {
-		return nil, fmt.Errorf("too many cached items")
-	}
-	for _, item := range items {
-		if !validItem(item) {
-			return nil, fmt.Errorf("invalid cached item")
-		}
-	}
-	return items, nil
 }
 
 func clockDurationMS(value string) int64 {

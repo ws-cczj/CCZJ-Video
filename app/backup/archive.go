@@ -161,7 +161,6 @@ func readOnlyCopyContext(ctx context.Context, path string) (*sqlx.DB, func(), er
 	return database, func() { _ = database.Close(); cleanup() }, nil
 }
 
-func copyFile(from, to string) error { return copyFileContext(context.Background(), from, to) }
 func copyFileContext(ctx context.Context, from, to string) error {
 	if from == to {
 		return nil

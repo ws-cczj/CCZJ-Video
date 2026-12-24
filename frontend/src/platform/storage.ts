@@ -37,6 +37,42 @@ export function readStorageRecord<T>(key: string, valid: (value: unknown) => val
   return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, T] => valid(entry[1])))
 }
 
+/** Keep the most valuable entries that fit. An oversized entry cannot evict
+ * the rest of the snapshot. Callers estimate UTF-16 bytes including the key. */
+export function trimStorageRecord<T>(
+  rows: Record<string, T>,
+  limits: { count: number; bytes: number; entryBytes?: number },
+  size: (key: string, value: T) => number,
+  priority: (a: T, b: T) => number,
+): boolean {
+  const keys = Object.keys(rows)
+  let total = 64 // storage version and surrounding JSON
+  let changed = false
+  for (const key of keys) {
+    const bytes = size(key, rows[key])
+    if (bytes > (limits.entryBytes ?? limits.bytes - 64)) {
+      delete rows[key]
+      changed = true
+    } else total += bytes
+  }
+  if (total <= limits.bytes && keys.length <= limits.count) return changed
+  const ranked = changed ? Object.keys(rows) : keys
+  ranked.sort((a, b) => priority(rows[a], rows[b]))
+  let remaining = limits.bytes - 64
+  let kept = 0
+  for (const key of ranked) {
+    const bytes = size(key, rows[key])
+    if (kept >= limits.count || bytes > remaining) {
+      delete rows[key]
+      changed = true
+    } else {
+      remaining -= bytes
+      kept++
+    }
+  }
+  return changed
+}
+
 export function writeStorage<T>(key: string, value: T): boolean {
   try {
     localStorage.setItem(key, JSON.stringify({ version: STORAGE_VERSION, value }))

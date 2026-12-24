@@ -69,6 +69,9 @@ public class MainActivity extends AppCompatActivity {
     private WailsJSBridge jsBridge;
     private long activityStartedAt;
     private Integer systemBarColor;
+    private Integer launchCanvas;
+    private Boolean lightStatusIconsBackground;
+    private Boolean lightNavigationIconsBackground;
     private Integer navigationBarColor;
     private Integer backingSurfaceColor;
     private android.animation.ValueAnimator systemBarAnimator;
@@ -120,7 +123,10 @@ public class MainActivity extends AppCompatActivity {
         if (color == null || !color.matches("#[0-9a-fA-F]{6}")) return;
         getSharedPreferences("cczj-presentation", MODE_PRIVATE).edit()
                 .putInt("launch_background", android.graphics.Color.parseColor(color)).apply();
-        runOnUiThread(this::applyLaunchBarContrast);
+        runOnUiThread(() -> {
+            launchCanvas = android.graphics.Color.parseColor(color);
+            applyLaunchBarContrast();
+        });
     }
 
     public void setSystemBarColor(String color) {
@@ -147,6 +153,12 @@ public class MainActivity extends AppCompatActivity {
             int fromStatus = systemBarColor == null ? launchBackground() : systemBarColor;
             int fromNavigation = navigationBarColor == null ? launchBackground() : navigationBarColor;
             int toStatus = android.graphics.Color.parseColor(status), toNavigation = android.graphics.Color.parseColor(navigation);
+            if (fromStatus == toStatus && fromNavigation == toNavigation) {
+                systemBarColor = toStatus;
+                navigationBarColor = toNavigation;
+                applyLaunchBarContrast();
+                return;
+            }
             android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
             float durationScale = android.provider.Settings.Global.getFloat(getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
             // CSS supplies wall-clock time; compensate the native scale so
@@ -163,9 +175,13 @@ public class MainActivity extends AppCompatActivity {
             android.animation.ArgbEvaluator colors = new android.animation.ArgbEvaluator();
             animator.addUpdateListener(value -> {
                 float progress = (Float) value.getAnimatedValue();
-                systemBarColor = (Integer) colors.evaluate(progress, fromStatus, toStatus);
-                navigationBarColor = (Integer) colors.evaluate(progress, fromNavigation, toNavigation);
-                applyLaunchBarContrast();
+                int statusFrame = (Integer) colors.evaluate(progress, fromStatus, toStatus);
+                int navigationFrame = (Integer) colors.evaluate(progress, fromNavigation, toNavigation);
+                if (systemBarColor != null && systemBarColor == statusFrame &&
+                        navigationBarColor != null && navigationBarColor == navigationFrame) return;
+                systemBarColor = statusFrame;
+                navigationBarColor = navigationFrame;
+                applyBarColors(false);
             });
             animator.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator value) { if (systemBarAnimator == value) systemBarAnimator = null; }
@@ -176,6 +192,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyLaunchBarContrast() {
+        applyBarColors(true);
+    }
+
+    private void applyBarColors(boolean forceAppearance) {
         int color = launchBackground();
         int barColor = systemBarColor == null ? color : systemBarColor;
         int bottomColor = navigationBarColor == null ? color : navigationBarColor;
@@ -197,15 +217,25 @@ public class MainActivity extends AppCompatActivity {
             getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(color));
             backingSurfaceColor = color;
         }
-        androidx.core.view.WindowInsetsControllerCompat controller =
-                androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(lightSurface);
-        controller.setAppearanceLightNavigationBars(android.graphics.Color.luminance(bottomColor) > 0.5f);
+        boolean lightBottom = android.graphics.Color.luminance(bottomColor) > 0.5f;
+        boolean changeTop = forceAppearance || lightStatusIconsBackground == null || lightStatusIconsBackground != lightSurface;
+        boolean changeBottom = forceAppearance || lightNavigationIconsBackground == null || lightNavigationIconsBackground != lightBottom;
+        if (changeTop || changeBottom) {
+            androidx.core.view.WindowInsetsControllerCompat controller =
+                    androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            if (changeTop) controller.setAppearanceLightStatusBars(lightSurface);
+            if (changeBottom) controller.setAppearanceLightNavigationBars(lightBottom);
+            lightStatusIconsBackground = lightSurface;
+            lightNavigationIconsBackground = lightBottom;
+        }
     }
 
     private int launchBackground() {
-        return getSharedPreferences("cczj-presentation", MODE_PRIVATE)
-                .getInt("launch_background", getColor(R.color.wails_background));
+        if (launchCanvas == null) {
+            launchCanvas = getSharedPreferences("cczj-presentation", MODE_PRIVATE)
+                    .getInt("launch_background", getColor(R.color.wails_background));
+        }
+        return launchCanvas;
     }
     private android.view.View fullscreenView;
     private android.webkit.WebChromeClient.CustomViewCallback fullscreenCallback;
@@ -602,7 +632,7 @@ public class MainActivity extends AppCompatActivity {
 
                     // Preserve the upstream URL query for the Go-side media proxy.
                     // PathHandler removes queries and would otherwise drop `u`.
-                    if ("/__cczj/hls".equals(path) || "/__cczj/img".equals(path)) {
+                    if ("/__cczj/hls".equals(path) || "/__cczj/img".equals(path) || "/__cczj/poster-card".equals(path)) {
                         return serveMediaProxy(request);
                     }
 
@@ -675,7 +705,8 @@ public class MainActivity extends AppCompatActivity {
             if (mime == null) mime = "application/octet-stream";
             mime = mime.split(";", 2)[0];
             java.util.Map<String, String> headers = new java.util.HashMap<>();
-            for (String name : new String[]{"Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control"}) {
+            for (String name : new String[]{"Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control", "X-Content-Type-Options",
+                    "Cross-Origin-Resource-Policy", "Content-Security-Policy"}) {
                 String value = connection.getHeaderField(name);
                 if (value != null) headers.put(name, value);
             }

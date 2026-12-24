@@ -1,8 +1,8 @@
 import { MAX_QUEUE_PER_EPISODE, MIN_INVENTORY, STANDARD_INVENTORY, DEFAULT_REDUNDANCY } from './constants'
 import { cacheHas } from './memory-cache'
-import { queueRecentSegments, setDiskPlaybackActive } from './disk-cache'
+import { cacheWriteGuard, queueRecentSegments, setDiskPlaybackActive } from './disk-cache'
 import { adaptiveConcurrency, adaptivePrefetchCount, adaptiveRedundancy } from './network'
-import { fetchAndParseM3u8 } from './m3u8'
+import { fetchAndParseM3u8, playlistScope } from './m3u8'
 import { cache, episodeIndex, epKeyFrom, fireListeners, onStateChange, prefetchState, session } from './store'
 import type { EpisodeLite, SegmentInfo } from './store'
 import { acquireSegment, cancelSpeculation, cancelTransfers, clearTransferFailures, onTransfersChanged,
@@ -342,18 +342,23 @@ export async function prefetchMediaStart(episode: EpisodeLite, signal: AbortSign
   const controller = new AbortController(), abort = () => controller.abort(), generation = prefetchState.cacheSession
   const timeout = setTimeout(abort, 12_000)
   signal.addEventListener('abort', abort, { once: true }); prefetchState.prefetchControllers.add(controller)
+  const currentCache = cacheWriteGuard()
   let warmed = 0, bytes = 0
   try {
-    let url = new URL(proxyHlsURL(episode.ep_url), location.href).href, parsed = await fetchAndParseM3u8(url, controller.signal)
+    const root = proxyHlsURL(episode.ep_url)
+    const scope = playlistScope(epKeyFrom(episode), root)
+    let url = new URL(root, location.href).href
+    let parsed = await fetchAndParseM3u8(url, controller.signal, scope)
     for (let depth = 0; parsed.isMaster && depth < 3; depth++) {
+      if (!currentCache()) return 0
       const variant = parsed.streamInfo.slice().sort((a, b) => a.bandwidth - b.bandwidth)[0]?.url || parsed.variantUrls[0]
       if (!variant) return 0
-      url = variant; parsed = await fetchAndParseM3u8(url, controller.signal)
+      url = variant; parsed = await fetchAndParseM3u8(url, controller.signal, scope)
     }
     if (parsed.isMaster || /#EXT-X-BYTERANGE|#EXT-X-MAP:[^\n]*BYTERANGE/.test(parsed.text)) return 0
     const map = parsed.text.match(/#EXT-X-MAP:[^\n]*URI="([^"]+)"/)
     for (const segment of [...(map ? [new URL(map[1]!, url).href] : []), ...parsed.urls.slice(0, 2)]) {
-      if (controller.signal.aborted || generation !== prefetchState.cacheSession) break
+      if (controller.signal.aborted || !currentCache() || generation !== prefetchState.cacheSession) break
       if (session.transportActive && lastSnapshot.replenishing) break
       const lease = acquireSegment({ url: segment, purpose: 'warmup', episodeKey: epKeyFrom(episode), maxBytes: 8 * 1024 * 1024 - bytes, timeoutMs: 12_000 })
       const stop = () => lease.release()

@@ -1779,8 +1779,7 @@ export function ProbePlayLines(req) {
 }
 
 /**
- * ProbeSource 探测单个采集源。与「探测全部」共用同一道闸门、同一份巡检样本，
- * 所以单独点某一个源不会绕过节流，也不会让健康度历史分成两套口径。
+ * ProbeSource 允许较早手动复查，仍服从服务端等待期限。
  * @param {string} sourceKey
  * @returns {$CancellablePromise<$models.SourceProbe | null>}
  */
@@ -1796,7 +1795,7 @@ export function ProbeSource(sourceKey) {
  * 结果会落一条巡检样本进 source_health，
  * 所以手动点一次「探测」和页面自动探到的那一次是同一份历史。
  * 
- * 每个源最多 sourceProbeMinInterval 探一次：还在冷却里的源直接不发请求，
+ * 批量巡检每个源最多 sourceProbeMinInterval 探一次，等待期内
  * 把上一条巡检样本和还需等待的秒数回给界面。
  * @returns {$CancellablePromise<$models.SourceProbe[]>}
  */
@@ -2056,6 +2055,22 @@ export function SchemaNotice() {
  */
 export function SearchSource(sourceKey, keyword, page, pageSize) {
     return $Call.ByID(3664031674, sourceKey, keyword, page, pageSize).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType168($result);
+    }));
+}
+
+/**
+ * SearchSourceCatalog continues the results using the selected source's
+ * collected catalog. IDs already returned by the remote preview are excluded.
+ * @param {string} sourceKey
+ * @param {string} keyword
+ * @param {string[]} excluded
+ * @param {number} offset
+ * @param {number} limit
+ * @returns {$CancellablePromise<source$0.SearchSourceResult | null>}
+ */
+export function SearchSourceCatalog(sourceKey, keyword, excluded, offset, limit) {
+    return $Call.ByID(496746169, sourceKey, keyword, excluded, offset, limit).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType168($result);
     }));
 }

@@ -160,9 +160,6 @@ func (s *Service) ExportContext(ctx context.Context, dataDir, sourceKey string) 
 	return path, nil
 }
 
-func writeExportPayload(writer io.Writer, sourceModel *model.Source, types []TypePayload, sourceKey string) (int, error) {
-	return writeExportPayloadContext(context.Background(), writer, sourceModel, types, sourceKey)
-}
 func writeExportPayloadContext(ctx context.Context, writer io.Writer, sourceModel *model.Source, types []TypePayload, sourceKey string) (int, error) {
 	exported, err := json.Marshal(time.Now().Format(time.RFC3339))
 	if err != nil {
@@ -172,7 +169,11 @@ func writeExportPayloadContext(ctx context.Context, writer io.Writer, sourceMode
 	if err != nil {
 		return 0, err
 	}
-	if _, err := io.WriteString(writer, `{"version":2,"exported":`+string(exported)+`,"source":`+string(source)+`,"videos":[`); err != nil {
+	config, err := json.Marshal(sourceModel.ArchiveConfig())
+	if err != nil {
+		return 0, err
+	}
+	if _, err := io.WriteString(writer, `{"version":2,"source_config":`+string(config)+`,"exported":`+string(exported)+`,"source":`+string(source)+`,"videos":[`); err != nil {
 		return 0, err
 	}
 	first := true
@@ -269,11 +270,25 @@ func (s *Service) ImportContext(ctx context.Context, payload Payload, origin str
 		copy := *payload.Source
 		copy.SourceKey = key
 		copy.ApiUrl = strings.TrimSpace(copy.ApiUrl)
+		if payload.Config != nil {
+			if err := payload.Config.Restore(&copy); err != nil {
+				return nil, err
+			}
+		} else if existing != nil {
+			copy.AdvConfigRaw = existing.AdvConfigRaw
+			copy.ScheduleCfgRaw = existing.ScheduleCfgRaw
+		}
 		if existing != nil {
 			if existing.GetKind() != copy.GetKind() {
 				return nil, apperror.New(apperror.Conflict, "导入不能改变既有来源的内容模式")
 			}
 			mergeImportedSource(existing, &copy)
+			if payload.Config != nil {
+				existing.AdvConfigRaw = copy.AdvConfigRaw
+				existing.StrategyConfig = copy.StrategyConfig
+				existing.CollectLimit = copy.CollectLimit
+				existing.CollectHours = copy.CollectHours
+			}
 			return existing, nil
 		}
 		return &copy, nil
@@ -301,4 +316,13 @@ func mergeImportedSource(target, imported *model.Source) {
 		config.CollectHours = imported.CollectHours
 	}
 	target.SetAdvConfig(config)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

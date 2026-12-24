@@ -83,6 +83,7 @@ methods=[
     "ImportSourceFromBase64",
     "SearchSource",
     "SearchSourceRequest",
+    "SearchSourceCatalog",
     "ImportSourceVideos",
     "GetGlobalTypes",
     "SetGlobalTypeCollectEnabled",

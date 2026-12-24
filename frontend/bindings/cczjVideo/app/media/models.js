@@ -1131,6 +1131,20 @@ export class VideoListResp {
         }
         if (/** @type {any} */(false)) {
             /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["page_count"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["page_size"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
              * LocalVideos carries catalog-only matches the upstream search missed,
              * e.g. "是，大臣" for keyword "大臣" when the source API matches prefixes.
              * @member
@@ -1149,13 +1163,13 @@ export class VideoListResp {
      */
     static createFrom($$source = {}) {
         const $$createField0_0 = $$createType10;
-        const $$createField3_0 = $$createType10;
+        const $$createField5_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("videos" in $$parsedSource) {
             $$parsedSource["videos"] = $$createField0_0($$parsedSource["videos"]);
         }
         if ("local_videos" in $$parsedSource) {
-            $$parsedSource["local_videos"] = $$createField3_0($$parsedSource["local_videos"]);
+            $$parsedSource["local_videos"] = $$createField5_0($$parsedSource["local_videos"]);
         }
         return new VideoListResp(/** @type {Partial<VideoListResp>} */($$parsedSource));
     }

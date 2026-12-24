@@ -5,7 +5,8 @@ import { resolveProxiedImageUrl } from '../utils/imageProxy'
 import imageNotFound from '../assets/images/image_notfound.png'
 import { useMotionStore } from '../stores/motion'
 import { useViewActivity, windowForeground, routeVisualMotionKey } from '../composables/useViewActivity'
-import { whenImageNearViewport } from '../utils/imageVisibility'
+import { isAndroidRuntime } from '../api/runtime'
+import { observeViewportVisibility, whenImageNearViewport } from '../utils/imageVisibility'
 import { deferImageRelease } from '../utils/imageRelease'
 
 // Keep an unloaded slot a decoded transparent image. Removing src creates
@@ -37,6 +38,8 @@ const resolvedSrc = ref('')
 const imageEl = shallowRef<HTMLImageElement | null>(null)
 const active = useViewActivity()
 const routeMoving = inject(routeVisualMotionKey, undefined)
+const android = isAndroidRuntime()
+let imageRequest: AbortController | undefined
 let stopObserving: (() => void) | null = null
 let disposed = false
 let resolving = false
@@ -118,6 +121,8 @@ function show(next: string): void {
 }
 
 function resolveImage(rawSrc: string | null | undefined, original = false): void {
+  imageRequest?.abort()
+  imageRequest = undefined
   const token = ++requestToken.value
   const source = String(rawSrc || '').trim()
   settling.value = true
@@ -136,9 +141,16 @@ function resolveImage(rawSrc: string | null | undefined, original = false): void
     commit(`/__cczj/poster-card?${new URLSearchParams({u:source})}`, true)
     return
   }
-  const next = remote ? resolveProxiedImageUrl(source) : source
-  if (typeof next === 'string') commit(next)
-  else void next.then(url => commit(url))
+  const owner = remote ? new AbortController() : undefined
+  imageRequest = owner
+  const next = remote ? resolveProxiedImageUrl(source, owner?.signal) : source
+  if (typeof next === 'string') {
+    imageRequest = undefined
+    commit(next)
+  } else void next.then(url => {
+    if (imageRequest === owner) imageRequest = undefined
+    commit(url)
+  })
 }
 
 function onImageLoad(): void {
@@ -187,15 +199,22 @@ function releaseSource(): void {
   usingPosterThumbnail = false
   phase.value = 'hidden'
 }
+function stopImageRead(): void {
+  requestToken.value++
+  imageRequest?.abort()
+  imageRequest = undefined
+  resolving = false
+  clearDip()
+}
+
 function scheduleImage(): void {
   stopObserving?.()
   stopObserving = null
-  clearDip()
-  requestToken.value++
+  stopImageRead()
   settling.value = true
   if (!active.value || disposed) {
     resolving = false
-    if (!windowForeground.value || disposed) {
+    if (!windowForeground.value || disposed || !resolvedSrc.value || phase.value !== 'shown') {
       cancelRelease?.()
       cancelRelease = null
       releaseSource()
@@ -209,7 +228,17 @@ function scheduleImage(): void {
   }
   cancelRelease?.()
   cancelRelease = null
-  if (resolvedSrc.value && phase.value === 'shown' && lastResolvedInput === String(props.src || '').trim()) {
+  const matches = () => resolvedSrc.value && phase.value === 'shown' && lastResolvedInput === String(props.src || '').trim()
+  if (android && props.loading === 'lazy' && props.posterThumbnail && imageEl.value) {
+    stopObserving = observeViewportVisibility(imageEl.value, near => {
+      if (disposed || !active.value) return
+      if (!near) { stopImageRead(); releaseSource(); return }
+      if (matches()) { settling.value = false; return }
+      resolveImage(props.src)
+    }, imageEl.value.closest('.cczj-mobile-shared-backdrop .cczj-mobile-route-scene .main-content'), '320px')
+    return
+  }
+  if (matches()) {
     animateImage.value = false
     settling.value = false
     return
@@ -224,7 +253,10 @@ function scheduleImage(): void {
     }, imageEl.value.closest('.cczj-mobile-shared-backdrop .cczj-mobile-route-scene .main-content'))
   } else resolveImage(props.src)
 }
-watch([active, () => props.src, () => props.loading], scheduleImage, { immediate: true })
+watch([active, () => props.src, () => props.loading, () => props.posterThumbnail], scheduleImage, { immediate: true })
+watch(windowForeground, visible => {
+  if (!visible && cancelRelease) { cancelRelease(); cancelRelease = null; releaseSource() }
+})
 onMounted(() => { if (props.loading === 'lazy') scheduleImage() })
 onBeforeUnmount(() => { disposed = true; scheduleImage() })
 </script>

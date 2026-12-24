@@ -2751,6 +2751,27 @@ export class SourceProbe {
              */
             this["probe_time_unix"] = 0;
         }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["last_success_unix"] = undefined;
+        }
+        if (!("batch_at" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["batch_at"] = 0;
+        }
+        if (!("manual_at" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["manual_at"] = 0;
+        }
 
         Object.assign(this, $$source);
     }
@@ -2843,6 +2864,13 @@ export class SourceProbeTimeline {
      * @param {Partial<SourceProbeTimeline>} [$$source = {}] - The source object to create the SourceProbeTimeline.
      */
     constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {SourceProbe | null | undefined}
+             */
+            this["latest"] = undefined;
+        }
         if (!("source_key" in $$source)) {
             /**
              * @member
@@ -2874,10 +2902,14 @@ export class SourceProbeTimeline {
      * @returns {SourceProbeTimeline}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType42;
+        const $$createField0_0 = $$createType42;
+        const $$createField3_0 = $$createType44;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("latest" in $$parsedSource) {
+            $$parsedSource["latest"] = $$createField0_0($$parsedSource["latest"]);
+        }
         if ("slots" in $$parsedSource) {
-            $$parsedSource["slots"] = $$createField2_0($$parsedSource["slots"]);
+            $$parsedSource["slots"] = $$createField3_0($$parsedSource["slots"]);
         }
         return new SourceProbeTimeline(/** @type {Partial<SourceProbeTimeline>} */($$parsedSource));
     }
@@ -3029,5 +3061,7 @@ const $$createType37 = download$0.ExecutorStats.createFrom;
 const $$createType38 = $Create.Nullable($$createType37);
 const $$createType39 = netbudget$0.Snapshot.createFrom;
 const $$createType40 = resource$0.Snapshot.createFrom;
-const $$createType41 = SourceProbeSlot.createFrom;
-const $$createType42 = $Create.Array($$createType41);
+const $$createType41 = SourceProbe.createFrom;
+const $$createType42 = $Create.Nullable($$createType41);
+const $$createType43 = SourceProbeSlot.createFrom;
+const $$createType44 = $Create.Array($$createType43);

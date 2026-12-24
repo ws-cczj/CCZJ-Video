@@ -319,6 +319,8 @@ func (p *Pool) lease(base *http.Transport, endpoint *url.URL) (*http.Transport, 
 		if endpoint != nil {
 			clone.Proxy = http.ProxyURL(endpoint)
 			clone.DialContext = p.dialProxy
+			// Clear both inherited TLS hooks, including the legacy fallback,
+			// so a configured HTTPS proxy always uses the pool's dialer.
 			clone.DialTLSContext = nil
 			clone.DialTLS = nil
 		}

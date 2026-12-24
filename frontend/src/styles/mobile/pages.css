@@ -62,6 +62,7 @@
 .cczj-mobile-shell .cczj-mobile-page .source-card .card-name { font-size: calc(15rem / 14); @apply cczj-min-w-0; overflow-wrap: anywhere; }
 .cczj-mobile-shell .cczj-mobile-page .source-card .card-actions { @apply cczj-grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,5.5rem),1fr)); @apply cczj-gap-4 cczj-p-6; }
 .cczj-mobile-shell .cczj-mobile-page .source-card .card-actions > .select-dropdown { grid-column: 1/-1; @apply cczj-w-full; }
+.cczj-mobile-shell .cczj-mobile-page .source-card .lookback-control { grid-column: 1/-1; }
 .cczj-mobile-shell .cczj-mobile-page .source-card .action-spacer { @apply cczj-hidden; }
 .cczj-mobile-shell .cczj-mobile-page .source-card .icon-btn { @apply cczj-flex cczj-flex-col; gap: 5px; @apply cczj-w-full; min-height: 54px; height: auto; padding: 8px 2px; }
 .cczj-mobile-shell .cczj-mobile-page .source-card .icon-btn::after { content: attr(title); @apply cczj-text-sm; line-height: 1.4; @apply cczj-w-full; white-space: normal; overflow-wrap: anywhere; }

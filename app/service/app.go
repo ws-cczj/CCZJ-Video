@@ -319,7 +319,8 @@ func NewApp() *App {
 		}
 		return ""
 	})
-	a.proxy = proxyservice.NewService(a.getDataDir)
+	a.proxy = proxyservice.NewPosterService(a.background.Context(), a.getDataDir)
+	a.storageClosers.Add("video posters", a.proxy.Close)
 	a.hlsProxy = proxyservice.NewHLSServiceWithBudget(a.networkBudget)
 	a.hostClosers.Add("HLS transport", func(context.Context) error { a.hlsProxy.Close(); return nil })
 	a.castRelay = proxyservice.NewCastRelay(a.background.Context(), a.hlsProxy, castRelayActive)
@@ -338,7 +339,7 @@ func NewApp() *App {
 		}
 		return string(source.GetKind())
 	})
-	a.mobileMedia = proxyservice.NewMediaBridgeWithImages(a.background.Context(), a.hlsProxy, a.readingImages)
+	a.mobileMedia = proxyservice.NewMediaBridgeWithImages(a.background.Context(), a.hlsProxy, a.readingImages, http.HandlerFunc(a.servePosterCard))
 	a.hostClosers.Add("mobile media", func(context.Context) error { return a.mobileMedia.Close() })
 	a.library = library.NewServiceWithRuntime(a.getDataDir, a.background.Context(), a.networkBudget)
 	a.storageClosers.Add("library", a.library.Close)
@@ -531,6 +532,8 @@ func (a *App) ServiceStartup(ctx context.Context, options application.ServiceOpt
 	if err := a.window.ApplySettings(ctx); err != nil {
 		return err
 	}
+
+	a.background.Go("sourceRecovery", a.sources.MonitorRecovery)
 
 	// Desktop and Android check on every process startup; iOS uses its store flow.
 	if application.System.IsDesktop() || goruntime.GOOS == "android" {
@@ -787,12 +790,22 @@ func (a *App) ServiceShutdown() error {
 	if a.databaseOpen {
 		collectionservice.TouchLastExit()
 	}
-	if err := a.releaseRuntime(); err != nil {
+	var install func() error
+	if err := a.releaseBeforeClose(func() {
+		if a.update == nil || goruntime.GOOS != "windows" {
+			return
+		}
+		var err error
+		install, err = a.update.PrepareExitInstall(a.relaunching.Load())
+		if err != nil {
+			applog.Warn("读取退出安装安排失败: %v", err)
+		}
+	}); err != nil {
 		applog.Error("应用关闭未完成: %v", err)
 		return err
 	}
-	if a.update != nil {
-		if err := a.update.InstallOnShutdown(a.relaunching.Load()); err != nil {
+	if install != nil {
+		if err := install(); err != nil {
 			applog.Warn("退出时安装未完成: %v", err)
 		}
 	}
@@ -820,14 +833,9 @@ func (a *App) GracefulShutdown() {
 	a.schedulers.Stop()
 }
 
-func errStr(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 // ProxyImage proxies a remote image through the constrained proxy service.
-func (a *App) ProxyImage(urlStr string) (string, error) {
-	return a.proxy.ImageContext(a.background.Context(), urlStr)
+func (a *App) ProxyImage(ctx context.Context, urlStr string) (string, error) {
+	ctx, cancel := lifecycle.WithShutdown(ctx, a.background.Context())
+	defer cancel()
+	return a.proxy.ImageContext(ctx, urlStr)
 }

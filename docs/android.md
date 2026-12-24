@@ -193,6 +193,10 @@ MuMu 的接收测试还需要完成 Kodi 首次启动权限流程，开启 UPnP 
 
 ## 卡顿与内存指标
 
+移动主标签点击、进栈及返回在开启动效时复用 `route/visual_transition`。从路由提交起算，`mount_ms` 是到进入钩子的时间，`frame_delay_ms` 是到首个帧回调的累计时间，`first_gap_ms` 是首对回调时间戳之差。过渡在回调前结束时对应字段缺省。手指拖动预览不当作自动转场。总时长包含动画设定的时间，不能直接当作卡顿时长或硬件帧率。
+
+诊断时在同一设备、同一路径比较首次进入和回访、纯色和壁纸、动效开启和关闭。复现录制中可联查 `perf.longtask`，该项依赖 WebView 支持。录制结束后检查丢弃计数。点击时先慢再顺、拖动中断续、网络结果到达后停顿应分开记录。
+
 Android 宿主使用 `android.webkit.WebView`，实现来自 [Chromium Android WebView](https://chromium.googlesource.com/chromium/src/+/HEAD/android_webview/README.md)；Windows 使用以 Microsoft Edge 为引擎的 [WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/)。移动卡顿不能直接归因于 WebView2。排查特定设备时需记录系统版本、WebView 提供程序及版本；Android 官方提供 [WebView 包版本接口](https://developer.android.com/develop/ui/views/layout/webapps/managing-webview#version-api)，实现和版本差异需要结合现场判断。
 
 本项目 `app/resource/native_android.go` 的 RSS／PSS／私有驻留仅覆盖应用主进程，不包含隔离的 WebView 渲染进程；`native_windows.go` 的总提交内存则汇总可读取的宿主进程树。根据 [Chromium WebView 架构](https://chromium.googlesource.com/chromium/src/+/main/android_webview/docs/architecture.md)，GPU 和 Network Service 在宿主进程内运行，不能写成独立 GPU 进程；图形驱动／系统共享服务的分配仍有统计边界。RSS 包含驻留的共享页，PSS 按共享进程分摊，Windows 私有提交表示已提交的私有内存，并不等于当前物理驻留。定义见 [Android 内存诊断](https://developer.android.com/tools/dumpsys#meminfo)和 [Windows 进程内存计数器](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)。所以移动约 200 MB 与桌面约 1 GB 不能直接比较，也不存在据此判断是否流畅的固定阈值；应连同系统可用内存、同一操作前后的增长和未覆盖进程判断。Go 堆与浏览器 JS 堆均为局部指标，不与这些总量相加。
@@ -274,7 +278,7 @@ python scripts/test-typography-android.py --device emulator-5554
 
 系统栏安全区统一由 `MainActivity` 的根视图消费，WebView 不重复预留顶部高度；栏色和图标明暗跟随当前应用模式的主题画布，短剧剧场与空态保持主题，已提交的实际播放场景让应用底栏与系统底部区域跟随播放器深色板，退出全屏后重新应用当前场景。手机次级页面标题栏保持透明，沿用共享主题背景，不再铺设固定白色／黑色横条；返回键与标题保留。主题页通过左侧悬浮按钮编辑当前主题，不在卡片列表上方占用操作区。日志和诊断导出先生成在内部应用数据目录 `files/CCZJ Video/exports/logs` 或 `files/CCZJ Video/exports/diagnostics`。Android 10 及以上通过「保存到下载」写入系统 `MediaStore.Downloads`；写完发布条目，失败时清理本次未完成的条目。Android 7–9 使用系统文档选择器；所有版本均可分享。只有目标写入完成才显示成功，使用系统能力无需新增存储权限。文件管理器中的 `Android/data/<包名>/files` 是外部应用专用目录，内部导出经保存后可在文件管理器的「下载」中查看。参见 [Android 共享存储](https://developer.android.com/training/data-storage/shared/media?hl=en) 和 [文档选择器](https://developer.android.com/training/data-storage/shared/documents-files?hl=en)。
 
-自动切页的栏色过渡只读取一次页面时长和曲线；底栏由浏览器动画运行，系统栏由现有 ValueAnimator 运行，旧宿主仅按时间插值颜色，不逐帧读取布局。同表面颜色不启动栏色动画；手势直接传入进度，取消／新目标清理原动画。全屏会话以请求身份拥有四阶段状态，重复释放共享退出承诺，迟到进入确认不能重开正在退出的会话；进入失败的回滚也等待原生布局恢复。详情和播放选集通过共享 VirtualGrid 有界挂载，固定高度及独立滚动保留。上述实现的真机栏色、全屏及连续操作仍须用户验收，MuMu 的短时采样不代表所有设备。
+自动切页的栏色过渡只读取一次页面时长和曲线；底栏由浏览器动画运行，系统栏由现有 ValueAnimator 运行，旧宿主仅按时间插值颜色，不逐帧读取布局。同色手势复用栏色，跨表面滑动才逐步插值，取消和新目标接管原动画。Activity 缓存启动底色，主题提交时更新。原生动画仅在明暗阈值变化时更新图标对比度，全屏退出等场景仍强制恢复。全屏会话以请求身份拥有四阶段状态，重复释放共享退出承诺，迟到进入确认不能重开正在退出的会话；进入失败的回滚也等待原生布局恢复。详情和播放选集通过共享 VirtualGrid 有界挂载，固定高度及独立滚动保留。上述实现的真机栏色、全屏及连续操作仍须用户验收，MuMu 的短时采样不代表所有设备。
 
 视频底栏不再参与舞台 Flex 高度分配；主标签场景按底栏实测高度预留空间，打开次级页时离场页保持原几何。全屏 custom view 仍覆盖正常 WebView，但底层 WebView 保持可见以保留显示面；窗口进出旋转暂用 `ROTATION_ANIMATION_JUMPCUT`，避免系统旋转动画与浏览器布局交接叠加，恢复原生尺寸后还原窗口原策略。此策略的含义见 [Android WindowManager.LayoutParams](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#rotationAnimation)。MuMu 录屏中曾出现的全黑帧需按同一媒体、相同进出操作前后比较，不能用 DOM 尺寸吻合代替像素检查。
 
@@ -286,7 +290,7 @@ python scripts/test-typography-android.py --device emulator-5554
 
 移动路由采用横向 transform 过渡，不叠加页面根节点的 opacity 淡入；内容列表、图片换图、轮播及操作反馈保持各自正常动效。已展示的缓存内容再次进入时，不重放首次入场动画：场景记录完成或离场中断的指定入场动画，重新插入同一 DOM 时将这些动画推进到完成位置；新元素仍按原样入场，不改全局动画开关。该记录使用 WeakMap 随内容节点释放，排除转圈、进度、图片换源及主动操作反馈。
 
-滚动目标由 router 统一记录并交给 `restoreModeScroll`；点击导航返回视频首页时保留从顶部平滑回到原位置的动画，场景只在首次激活时建立动画起点。跟手滑动提交首页已在预览中展示，不再重置起点或重播进入动画。恢复响应内容尺寸变化并受截止时间约束，用户触摸、滚轮或再次导航均可取消。
+滚动目标由 router 统一记录并交给 `restoreModeScroll`；点击导航返回时优先恢复原滚动位置。跟手滑动提交首页已在预览中展示，不再重置起点或重播进入动画。恢复响应内容尺寸变化并受截止时间约束，用户触摸、滚轮或再次导航均可取消。
 
 首页离场只取消在途推荐读取，保留当前源的轮播与推荐；重入时先显示保留内容，移动路由进入动画结束后后台刷新，不先清空再重建，也不在未提交的滑动预览中开始读取。离场使排队刷新失效，来源切换仍立即清空旧源内容。短剧已确认的空结果在后台复查期间继续显示，复查仍会发现新采集内容及来源错误，不反复替换为加载占位。`RemoteImage` 的未加载／已释放节点使用共享透明像素，避免每张尚未进入视口的海报创建 Chromium 破图替代文字布局；其透明占位不视为实际图片加载成功，真实图片仍按原有可见性、代理和生命周期规则加载与释放。MuMu 调试数据保存到 `dist/audit/page-polish/mobile/`，WebView 帧间隔和主线程长任务用于定位，不能等同于真机硬件帧率。
 
@@ -304,7 +308,7 @@ python scripts/test-typography-android.py --device emulator-5554
 
 五项底部导航的当前尺寸与留白见上文底栏说明。搜索按钮的装饰图标不单独捕获触摸，由链接承担点击与焦点；选中时沿用主题强调色。MuMu 当前计算样式为普通图标 16px、文字 10px、搜索图标 18px、底栏上下内边距分别为 3px／20px，总高 67px。最新有数据剧场右滑及收藏、搜索往返的 249 帧样式采样中，共享渐变保持一个值、底栏 opacity 为 1（表面伪元素为 0.7）；录屏为 `dist/audit/android-performance/drama-current.mp4`。这不覆盖用户原先无短剧数据的空态闪烁，不能宣称该问题已经解决。
 
-移动源站搜索只在选中至少一条结果时显示底部保存栏；取消最后一项、保存成功、翻页或切换来源后收起。出现时在整个搜索页末尾预留空间，分页属于预留范围，不能只给结果网格增加底部留白。桌面搜索保留原有工具栏。
+移动源站搜索只在选中至少一条结果时显示底部保存栏。取消最后一项、保存成功、翻页或切换来源后收起。出现时在整个搜索页末尾预留空间，涵盖分页控件。有限的网页联想候选与同源已采集目录共用分页，每页最多显示 20 条。翻页复用本次查询的候选批次，按需读取目录。保存当前页只处理该页可见视频。
 
 播放状态验收运行 `scripts/test-playback-state-android.py`：使用独立来源验证前四集 99%、第五集 15% 的继续观看、收藏夹选择、重启后收藏，以及弹幕字号滑杆与保存。退出时删除本次来源并恢复设置和 WebView 缓存。真实目录导入前归档旧进度缓存，导入后清掉测试目录遗留的编号缓存，从复制的 SQLite 历史重建进度，避免相同 global_id 命中旧测试片段。此脚本只用于 acceptance 包，不用于真机 preview 数据。
 

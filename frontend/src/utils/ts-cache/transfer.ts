@@ -16,7 +16,7 @@ export interface SegmentFailureRecord {
 }
 export interface TransferResult { buffer: ArrayBuffer; stats: LoaderStats; cached: boolean; streamed: boolean; source: 'memory' | 'disk' | 'network' }
 export interface SegmentLease { promise: Promise<TransferResult>; release: () => void }
-interface Consumer { purpose: TransferPurpose; progress?: (stats: LoaderStats, data: ArrayBuffer) => void; streamed: boolean }
+interface Consumer { purpose: TransferPurpose; received?: () => void; progress?: (stats: LoaderStats, data: ArrayBuffer) => void; streamed: boolean }
 interface Flight {
   key: string; url: string; range: string | null; episodeKey: string; generation: number
   controller: AbortController; consumers: Set<Consumer>; chunks: Uint8Array[]; captured: number
@@ -94,10 +94,11 @@ export function cancelSpeculation(keep: Set<string>): void {
 export function acquireSegment(options: {
   url: string; range?: string | null; purpose: TransferPurpose; episodeKey?: string; duration?: number
   headers?: Record<string, string>; maxBytes?: number; timeoutMs?: number
+  received?: () => void
   progress?: (stats: LoaderStats, data: ArrayBuffer) => void
 }): SegmentLease {
   const key = transferKey(options.url, options.range)
-  const consumer: Consumer = { purpose: options.purpose, progress: options.progress, streamed: false }
+  const consumer: Consumer = { purpose: options.purpose, received: options.received, progress: options.progress, streamed: false }
   let flight = flights.get(key)
   if (flight?.controller.signal.aborted || (flight && flight.generation !== prefetchState.cacheSession)) {
     // Await the old owner before retrying, rather than opening a duplicate GET.
@@ -208,6 +209,7 @@ async function run(flight: Flight, options: Parameters<typeof acquireSegment>[0]
       if (chunk.done) break
       const data = chunk.value
       stats.loaded += data.byteLength; stats.chunkCount++
+      if (data.byteLength) for (const consumer of flight.consumers) consumer.received?.()
       if (session.transportActive && playbackObservation()) telemetry.networkBytes += data.byteLength
       const canStream = !flight.range && [...flight.consumers].some(c => !!c.progress)
       if (flight.capture && (stats.loaded > limit || retainedBytes + data.byteLength > MAX_CACHED_BYTES)) {

@@ -70,7 +70,7 @@ func parseChecksums(body []byte) map[string]string {
 		// 清单里可能写成 "./name" 或带目录；只认 basename，避免清单指到别处。
 		name := strings.Join(fields[1:], " ")
 		name = filepath.Base(filepath.ToSlash(name))
-		// 存十六进制原文而不是 DecodeString 的结果：比对对象是 fileSHA256 的 hex 输出，
+		// 存十六进制原文而不是 DecodeString 的结果：比对对象是 fileSHA256Context 的 hex 输出，
 		// 解码后的 32 原始字节永远不相等。
 		out[strings.ToLower(name)] = strings.ToLower(fields[0])
 	}
@@ -262,8 +262,7 @@ func fetchChecksumChannels(ctx context.Context, client *http.Client, base string
 	return sums, nil
 }
 
-// fileSHA256 计算文件摘要。
-func fileSHA256(path string) (string, error) { return fileSHA256Context(context.Background(), path) }
+// fileSHA256Context 计算文件摘要。
 func fileSHA256Context(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {

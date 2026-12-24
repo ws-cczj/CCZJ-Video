@@ -1,10 +1,11 @@
+import { subscribeRead, type SharedRead } from '../utils/sharedRead'
 import { CCZJ } from '../constants/cczj'
 import { defineStore } from 'pinia'
-import { ref, toRaw } from 'vue'
+import { onScopeDispose, ref, toRaw } from 'vue'
+import { createRequestScope } from '../api/requestScope'
 import { GetVideoDetail } from '../api/video'
 import { tr } from '../locales'
-import type { Video } from '../types'
-import { readStorageRecord, removeStorage } from '../platform/storage'
+import { readStorageRecord, removeStorage, trimStorageRecord } from '../platform/storage'
 import { createDebouncedWriter } from '../platform/debouncedWrite'
 import { readDetailCache } from './detailCache'
 
@@ -26,15 +27,8 @@ const STORAGE_KEY = CCZJ.Storage.posterCache
 // 是「周」来留——留久的代价只是 localStorage 里几条字符串，留短的代价是每次翻收藏
 // 都要重发一遍 GetVideoDetail。30 天是不指望失效兜底时的上限。
 const STALE_MS = 30 * 24 * 60 * 60 * 1000
-const MAX_CACHED_ITEMS = 500   // 最大缓存条目数
+const LIMITS = { count: 500, bytes: 1024 * 1024 }
 const CONCURRENT_FETCH_LIMIT = 6
-
-// 正在加载中的请求，防止重复请求
-const loadingPromises = new Map<string, Promise<void>>()
-
-// 失效代数：dropSource 每调一次加一。进行中的 ensureLoaded 在发请求前记下当前值，
-// 回来时如果已经变了，说明这份响应是失效之前的旧内容，不能再把它写回缓存。
-let dropGeneration = 0
 
 function cacheKey(sourceKey: string, vodId: string): string {
   return `${sourceKey}:${vodId}`
@@ -47,6 +41,23 @@ function nowMs(): number {
 export const usePosterCacheStore = defineStore('posterCache', () => {
   const cache = ref<Record<string, PosterCacheEntry>>({})
   const initialized = ref(false)
+  type PosterRead = SharedRead<void> & { scope: ReturnType<typeof createRequestScope> }
+  const loading = new Map<string, PosterRead>()
+  function subscribe(key: string, task: PosterRead, signal?: AbortSignal) {
+    return subscribeRead(task, signal, undefined, () => {
+      if (loading.get(key) !== task) return
+      loading.delete(key)
+      task.scope.cancel()
+    })
+  }
+  function cancelLoads(matches: (key: string) => boolean = () => true): void {
+    for (const [key, task] of loading) {
+      if (!matches(key)) continue
+      loading.delete(key)
+      task.scope.cancel()
+    }
+  }
+  onScopeDispose(cancelLoads)
 
   // 诊断页的读数：命中=缓存里已有可用内容，未命中=这一眼只能去取详情。
   // 它是普通对象而不是 ref：只有诊断面板轮询时会读一次，不该让每次海报渲染都触发响应式。
@@ -55,7 +66,7 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
   // 这张 map 最多 500 条、装着片名和 data URL，整张 stringify 一次并不便宜；而命中一条海报、
   // 点一次封面都要重写全部。落盘因此走防抖（见 createDebouncedWriter），铺满一屏的几十次
   // set/recordClick 合并成一次写，卸载前补写。
-  const persist = createDebouncedWriter(STORAGE_KEY, () => cache.value)
+  const persist = createDebouncedWriter(STORAGE_KEY, () => toRaw(cache.value))
 
   // ------- 持久化读写 -------
   function loadFromStorage(): void {
@@ -96,26 +107,10 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
 
   /** 如果缓存超过最大数量，则优先清理点击少、访问久的条目 */
   function trimToMax(): void {
-    const keys = Object.keys(cache.value)
-    if (keys.length <= MAX_CACHED_ITEMS) return
-
-    const sorted = keys
-      .map(k => ({
-        key: k,
-        clicks: cache.value[k].click_count,
-        last: cache.value[k].last_accessed,
-      }))
-      // 点击频次优先（升序 = 低优先），其次是时间（越旧越优先删除）
-      .sort((a, b) => {
-        if (a.clicks !== b.clicks) return a.clicks - b.clicks
-        return a.last - b.last
-      })
-
-    const toRemove = sorted.slice(0, keys.length - MAX_CACHED_ITEMS)
-    for (const item of toRemove) {
-      delete cache.value[item.key]
-    }
-    saveToStorage()
+    if (trimStorageRecord(cache.value, LIMITS,
+      (key, row) => 2 * (key.length + (row.vod_name?.length ?? 0) + (row.vod_pic?.length ?? 0) + 160),
+      (a, b) => b.click_count - a.click_count || b.last_accessed - a.last_accessed,
+    )) saveToStorage()
   }
 
   // ------- 主要 API -------
@@ -144,8 +139,9 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
     }
     // Content remains reactive, while reading/touching access time stays out of
     // Vue render tracking. Otherwise get() reads then mutates its own dependency.
+    const previous = metadata.last_accessed
     metadata.last_accessed = now
-    saveToStorage()
+    if (Math.floor(now / 60_000) !== Math.floor(previous / 60_000)) saveToStorage()
     return entry
   }
 
@@ -196,6 +192,7 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
         last_accessed: now,
         click_count: 1,
       }
+      trimToMax()
     }
     saveToStorage()
   }
@@ -206,62 +203,68 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
    */
   async function ensureLoaded(
     sourceKey: string,
-    vodId: string
+    vodId: string,
+    known: Pick<PosterCacheEntry, 'vod_name' | 'vod_pic'> = {},
+    signal?: AbortSignal,
   ): Promise<PosterCacheEntry | null> {
     ensureInit()
     const key = cacheKey(sourceKey, vodId)
+    if (signal?.aborted) return null
     const cached = get(sourceKey, vodId)
-    if (cached && (cached.vod_pic || cached.vod_name)) {
+    if (cached && (known.vod_pic || cached.vod_pic) && (known.vod_name || cached.vod_name)) {
       // 已有缓存，直接返回
       counters.hits++
       return cached
     }
 
     // 检查是否已有加载中的请求
-    const pending = loadingPromises.get(key)
+    const pending = loading.get(key)
     if (pending) {
       // 去重省掉了一次请求，但界面仍然在等那趟网络，所以按未命中算。
       counters.misses++
-      await pending
+      await subscribe(key, pending, signal)
       return get(sourceKey, vodId)
     }
 
     // 控制并发数
-    if (loadingPromises.size >= CONCURRENT_FETCH_LIMIT) {
+    if (loading.size >= CONCURRENT_FETCH_LIMIT) {
       return cached
     }
 
     counters.misses++
-    const generation = dropGeneration
+    const scope = createRequestScope()
+    const current = () => loading.get(key)?.scope === scope
 
     const promise = (async () => {
       try {
         const detail = await readDetailCache(sourceKey, vodId)
-        if (generation !== dropGeneration) return
-        const resp = detail ?? (await GetVideoDetail({
+        if (!current()) return
+        const complete = detail?.video && (known.vod_pic || detail.video.vod_pic) && (known.vod_name || detail.video.vod_name)
+        const resp = complete ? detail : await scope.run(() => GetVideoDetail({
           source_key: sourceKey,
           vod_id: vodId,
           global_id: 0,
           refresh: false,
-        })) as { video?: Video | null } | null | undefined
+        }))
         const v = resp?.video
-        if (v && generation === dropGeneration) {
+        if (!current()) return
+        if (v && String(v.vod_id) === vodId && !resp?.error) {
           counters.fetchOK++
           set(sourceKey, vodId, {
             vod_name: v.vod_name,
             vod_pic: v.vod_pic,
           })
-        }
+        } else counters.fetchFail++
       } catch {
-        counters.fetchFail++
-        // 忽略失败
+        if (current()) counters.fetchFail++
       } finally {
-        loadingPromises.delete(key)
+        if (current()) loading.delete(key)
       }
     })()
 
-    loadingPromises.set(key, promise)
-    await promise
+    const task = { scope, promise, readers: 0 }
+    loading.set(key, task)
+    await subscribe(key, task, signal)
     return get(sourceKey, vodId)
   }
 
@@ -279,7 +282,8 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
 
   // 暴露给外部的清理入口
   function clearAll(): void {
-    dropGeneration++
+    cancelLoads()
+    initialized.value = true
     cache.value = {}
     // 待写的防抖任务必须撤掉，否则它会把清空前抓到的快照整张写回来。
     persist.cancel()
@@ -293,15 +297,14 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
   function dropSource(sourceKey: string, vodIds?: string[]): number {
     if (!sourceKey) return 0
     ensureInit()
-    // 抬一代：正在飞的 ensureLoaded 会发现自己的结果已经不该落盘了。
-    // 不抬这一代，删片或重采恰好撞上一次海报抓取时，旧响应会把刚清掉的条目写回来。
-    dropGeneration++
-    const keys = vodIds?.length
-      ? vodIds.map((vodId) => cacheKey(sourceKey, vodId))
-      : Object.keys(cache.value).filter((key) => key.startsWith(`${sourceKey}:`))
+    const wanted = vodIds?.length ? new Set(vodIds.map(id => cacheKey(sourceKey, id))) : null
+    const matches = (key: string) => wanted ? wanted.has(key) : key.startsWith(`${sourceKey}:`)
+    cancelLoads(matches)
     let removed = 0
-    for (const key of keys) {
-      if (delete cache.value[key]) removed++
+    for (const key of Object.keys(cache.value)) {
+      if (!matches(key)) continue
+      delete cache.value[key]
+      removed++
     }
     if (removed > 0) saveToStorage()
     return removed

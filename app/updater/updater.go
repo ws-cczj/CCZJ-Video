@@ -271,12 +271,8 @@ func buildUpdateInfoFromVersionInfo(verInfo *VersionInfo) *UpdateInfo {
 	return info
 }
 
-// fetchReleaseFromSources 尝试从多个源获取 GitHub Release（含代理）
+// fetchReleaseFromSourcesContext 尝试从多个源获取 GitHub Release（含代理）
 // 每个来源尝试一次，首个有效结果取消并等待其他请求。
-func fetchReleaseFromSources() (*GitHubRelease, error) {
-	return fetchReleaseFromSourcesContext(context.Background())
-}
-
 func fetchReleaseFromSourcesContext(ctx context.Context) (*GitHubRelease, error) {
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", repoOwner, repoName)
 	urls := []string{apiURL}
@@ -286,12 +282,8 @@ func fetchReleaseFromSourcesContext(ctx context.Context) (*GitHubRelease, error)
 	return firstUpdateSource(ctx, urls, fetchReleaseContext)
 }
 
-// fetchVersionInfoFromSources 多渠道获取 version.json。
+// fetchVersionInfoFromSourcesContext 多渠道获取 version.json。
 // 最多三路有限并发，每个来源的截止时间由 firstUpdateSource 管理。
-func fetchVersionInfoFromSources() (*VersionInfo, error) {
-	return fetchVersionInfoFromSourcesContext(context.Background())
-}
-
 func fetchVersionInfoFromSourcesContext(ctx context.Context) (*VersionInfo, error) {
 	urls := make([]string, 0, len(versionInfoSources))
 	for _, source := range versionInfoSources {
@@ -300,11 +292,7 @@ func fetchVersionInfoFromSourcesContext(ctx context.Context) (*VersionInfo, erro
 	return firstUpdateSource(ctx, urls, fetchVersionInfoContext)
 }
 
-// fetchVersionInfo 从指定 URL 获取 version.json
-func fetchVersionInfo(url string) (*VersionInfo, error) {
-	return fetchVersionInfoContext(context.Background(), url)
-}
-
+// fetchVersionInfoContext 从指定 URL 获取 version.json
 func fetchVersionInfoContext(ctx context.Context, url string) (*VersionInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -372,11 +360,7 @@ func buildUpdateInfoFromRelease(release *GitHubRelease) *UpdateInfo {
 	return info
 }
 
-// fetchRelease 从 URL 获取 Release 信息
-func fetchRelease(url string) (*GitHubRelease, error) {
-	return fetchReleaseContext(context.Background(), url)
-}
-
+// fetchReleaseContext 从 URL 获取 Release 信息
 func fetchReleaseContext(ctx context.Context, url string) (*GitHubRelease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
