@@ -262,7 +262,7 @@ const loadFailure = ref('')
 let pageRequest: AbortController | undefined
 async function loadData(refresh = false): Promise<void> {
   if (pageDisposed || pageRequest) return
-  if (!sourceKey.value || (!vodId.value && !globalId.value)) { loading.value = false; return }
+  if (!vodId.value && !globalId.value) { loading.value = false; return }
   const request = new AbortController()
   pageRequest = request
   const { signal } = request
@@ -286,6 +286,7 @@ async function loadData(refresh = false): Promise<void> {
   try {
     await sourceStore.loadSources()
     if (signal.aborted) return
+    if (!sourceKey.value) return
     logPageStartup('sources_ready')
     if (refresh || !videoStore.canReuseDetail(sourceKey.value, vodId.value, globalId.value)) {
       await videoStore.loadDetail(sourceKey.value, vodId.value, refresh, globalId.value, signal)

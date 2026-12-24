@@ -410,5 +410,10 @@ func (a *Engine) downloadM3u8(ctx context.Context, task *downloadTask, m3u8URL, 
 		a.failSegmentTask(task, fmt.Errorf("close file failed: %w", err))
 		return
 	}
+	// All ordered segments are durable. Replace the running size estimate
+	// before the final checkpoint so recovery sees the exact byte count.
+	task.mu.Lock()
+	task.status.Total = downloaded
+	task.mu.Unlock()
 	a.finalizeDownload(task, tmpPath, savePath)
 }

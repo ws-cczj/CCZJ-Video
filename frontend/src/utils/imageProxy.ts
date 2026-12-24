@@ -170,6 +170,8 @@ export function resolveProxiedImageUrl(originalUrl: string, signal?: AbortSignal
         writeStoredImageProxy(originalUrl, result)
         return result
       }
+      // Older hosts can return an empty result without a retry deadline.
+      imageProxyFallbackCache.set(originalUrl, Date.now() + 30_000)
     } catch (error) {
       const failure = normalizeApiError(error)
       if (!entry.readers || failure.code === 'CANCELLED') return ''

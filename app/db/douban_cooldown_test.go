@@ -137,7 +137,7 @@ func TestDoubanQueueRotatesByLastAttempt(t *testing.T) {
 	}
 
 	// 冷却是硬过滤：进了冷却的行连轮转的资格都没有，否则每轮都要为它白跑一次查询。
-	if err := SetDoubanCooldown(ids[2]); err != nil {
+	if _, err := database.Exec("UPDATE global_video SET douban_cooldown_until = ? WHERE id = ?", time.Now().Add(time.Hour).Format(doubanCooldownFormat), ids[2]); err != nil {
 		t.Fatal(err)
 	}
 	third, err := GetDoubanInfoMissingSubjectID(2)

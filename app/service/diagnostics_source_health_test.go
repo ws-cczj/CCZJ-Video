@@ -63,7 +63,7 @@ func TestDiagnosticsSourcesWarnsDeadSourceOnlyAtStreakThreshold(t *testing.T) {
 
 	var deadNotes []string
 	for _, n := range notes {
-		if strings.Contains(n, "可能已失效") {
+		if strings.Contains(n, "连续") && strings.Contains(n, "失败") {
 			deadNotes = append(deadNotes, n)
 		}
 	}

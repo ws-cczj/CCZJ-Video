@@ -146,7 +146,12 @@ export function useSourceCatalog(deps: {
       const limited = lines.length > 0 && lines.every(line => line.code === 'RATE_LIMITED')
       const retry = lines.length ? Math.min(...lines.map(line => line.retry_after_seconds || 0)) : 0
       const unmeasured = lines.length > 0 && lines.every(line => !line.ok)
-      const value: LineOutcome = { lines, qualityState: limited ? 'limited' : unmeasured ? 'failed' : 'ready' }
+      const remembered = lines.map(line => {
+        if (line.ok || line.code !== 'RATE_LIMITED') return line
+        const measured = previous?.value.lines?.find(row => row.ok && row.index === line.index && row.name === line.name && row.ep_num === line.ep_num)
+        return measured ? { ...measured, code: line.code, retry_after_seconds: line.retry_after_seconds } : line
+      })
+      const value: LineOutcome = { lines: remembered, qualityState: limited ? 'limited' : unmeasured ? 'failed' : 'ready' }
       entry = unmeasured && previous
         ? { ...previous, value, refreshAt: Date.now() + FAILURE_MS, retryAt: undefined }
         : cacheResult(value, unmeasured ? FAILURE_MS : FRESH_MS)
@@ -156,7 +161,7 @@ export function useSourceCatalog(deps: {
       if (!current() || failure.code === 'CANCELLED') return
       const limited = failure.code === 'RATE_LIMITED'
       const retry = failure.retryAfterSeconds ?? (limited ? 300 : 0)
-      const value: LineOutcome = { lines: undefined, qualityState: limited ? 'limited' : 'failed' }
+      const value: LineOutcome = { lines: limited ? previous?.value.lines : undefined, qualityState: limited ? 'limited' : 'failed' }
       entry = previous ? { ...previous, value, refreshAt: Date.now() + FAILURE_MS } : cacheResult(value, FAILURE_MS, FAILURE_MS)
       if (retry) { entry.retryAt = Date.now() + retry * 1000; entry.refreshAt = Math.min(entry.refreshAt, entry.retryAt) }
     }

@@ -86,8 +86,16 @@ var migrations = []migration{
 		if err != nil || !exists {
 			return err
 		}
-		if err = addColumnIfMissing(tx, "global_video", "douban_rating_until", "DATETIME DEFAULT NULL"); err != nil {
-			return err
+		// Older catalogs can predate the subject and search cooldown columns.
+		for _, col := range []struct{ name, def string }{
+			{"douban_id", "TEXT DEFAULT ''"},
+			{"douban_search_failures", "INTEGER DEFAULT 0"},
+			{"douban_cooldown_until", "DATETIME DEFAULT NULL"},
+			{"douban_rating_until", "DATETIME DEFAULT NULL"},
+		} {
+			if err := addColumnIfMissing(tx, "global_video", col.name, col.def); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(`UPDATE global_video SET douban_rating_until=douban_cooldown_until,douban_cooldown_until=NULL WHERE douban_cooldown_until IS NOT NULL AND COALESCE(douban_id,'')<>'' AND COALESCE(douban_search_failures,0)=0`)
 		return err

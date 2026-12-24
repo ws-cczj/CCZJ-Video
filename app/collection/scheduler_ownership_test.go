@@ -110,7 +110,7 @@ func TestCommittedSourceChangesRefreshTimersWithoutRestartingScheduler(t *testin
 				err = sources.Delete(context.Background(), key)
 			case "import_schedule":
 				row.SetScheduleConfig(&model.ScheduleConfig{Enabled: false, IntervalMin: 10})
-				_, err = sources.ImportContext(context.Background(), sourceservice.Payload{Version: 2, Source: row}, "test")
+				_, err = sources.ImportContext(context.Background(), sourceservice.Payload{Version: 2, Source: row, Config: new(row.ArchiveConfig())}, "test")
 			}
 			if err != nil {
 				t.Fatal(err)

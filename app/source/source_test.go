@@ -5,6 +5,7 @@ import (
 	"cczjVideo/app/model"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAddSourceRejectsUnsafeSourceKeyBeforeDatabaseAccess(t *testing.T) {
@@ -120,18 +121,18 @@ func guardSource(t *testing.T, key string) *model.Source {
 	return source
 }
 
-// 连败到阈值就把源停用：观测面（健康度样本）此前只是看得见，调度照样去戳一个死接口。
+// 目录巡检连续确认端点不存在时才停用。
 func TestRecordSourceHealthSampleDisablesAfterStreak(t *testing.T) {
 	const key = "guard_streak"
 	seedGuardSource(t, key)
 
 	for i := 0; i < SourceDeadStreak-1; i++ {
-		RecordSourceHealthSample(key, db.SourceHealthKindCollect, false, 10, 0, "第 1 页取页失败")
+		db.RecordPatrol(t.Context(), guardSource(t, key), db.SourceHealthSample{StatusCode: 404, TsUnix: time.Now().Unix()}, SourceDeadStreak)
 		if guardSource(t, key).Enabled != 1 {
 			t.Fatalf("连败 %d 次就停用了，阈值应为 %d", i+1, SourceDeadStreak)
 		}
 	}
-	RecordSourceHealthSample(key, db.SourceHealthKindCollect, false, 10, 0, "第 1 页取页失败")
+	db.RecordPatrol(t.Context(), guardSource(t, key), db.SourceHealthSample{StatusCode: 404, TsUnix: time.Now().Unix()}, SourceDeadStreak)
 
 	source := guardSource(t, key)
 	if source.Enabled != 0 {
@@ -142,7 +143,7 @@ func TestRecordSourceHealthSampleDisablesAfterStreak(t *testing.T) {
 	}
 
 	// 再失败一次不该把时间戳刷成"刚刚才停用"，也不该重复播报。
-	RecordSourceHealthSample(key, db.SourceHealthKindCollect, false, 10, 0, "第 1 页取页失败")
+	db.RecordPatrol(t.Context(), guardSource(t, key), db.SourceHealthSample{StatusCode: 404, TsUnix: time.Now().Unix()}, SourceDeadStreak)
 	if got := guardSource(t, key); got.AutoDisabledAt != source.AutoDisabledAt {
 		t.Fatalf("重复停用把时刻刷成 %d，原本是 %d", got.AutoDisabledAt, source.AutoDisabledAt)
 	}
@@ -177,7 +178,7 @@ func TestManualReopenInvalidatesStaleFailures(t *testing.T) {
 	seedGuardSource(t, key)
 
 	for i := 0; i < SourceDeadStreak; i++ {
-		RecordSourceHealthSample(key, db.SourceHealthKindCollect, false, 10, 0, "第 1 页取页失败")
+		db.RecordPatrol(t.Context(), guardSource(t, key), db.SourceHealthSample{StatusCode: 404, TsUnix: time.Now().Unix()}, SourceDeadStreak)
 	}
 	if guardSource(t, key).Enabled != 0 {
 		t.Fatal("前置条件：源应已被自动停用")
@@ -188,14 +189,14 @@ func TestManualReopenInvalidatesStaleFailures(t *testing.T) {
 	if err := UpdateSource(source); err != nil {
 		t.Fatalf("手动重新启用: %v", err)
 	}
-	if health, err := db.GetSourceHealth(key, db.SourceHealthKindCollect, 0); err != nil {
+	if health, err := db.GetSourceHealth(key, db.SourceHealthKindPatrol, 0); err != nil {
 		t.Fatalf("读健康度: %v", err)
 	} else if health.FailStreak != 0 {
 		t.Fatalf("重新启用后连败数仍是 %d", health.FailStreak)
 	}
 
 	// 重新启用后一次失败不该立刻再停用，得重新攒够一整轮。
-	RecordSourceHealthSample(key, db.SourceHealthKindCollect, false, 10, 0, "第 1 页取页失败")
+	db.RecordPatrol(t.Context(), guardSource(t, key), db.SourceHealthSample{StatusCode: 404, TsUnix: time.Now().Unix()}, SourceDeadStreak)
 	after := guardSource(t, key)
 	if after.Enabled != 1 {
 		t.Fatal("手动重开后被旧样本立刻再次停用")

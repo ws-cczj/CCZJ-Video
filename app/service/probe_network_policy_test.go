@@ -36,7 +36,7 @@ func TestSourceProbesUseMiddlewareWithoutCoolingNormalCollectionReads(t *testing
 	defer server.Close()
 	source := &model.Source{SourceKey: "shared-probe-gate", ApiUrl: server.URL, Enabled: 1}
 	for i := 0; i < 2; i++ {
-		probe := probeSource(context.Background(), source)
+		probe := probeSource(netpolicy.WithProbeCooldown(context.Background()), source)
 		if !probe.OK {
 			t.Fatalf("probe failed: %+v", probe)
 		}

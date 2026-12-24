@@ -77,7 +77,9 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   async function own<T>(request: Promise<T> & Pending): Promise<T> { pending.add(request); try { return await request } finally { pending.delete(request) } }
   function message(value: unknown) { const normalized = normalizeApiError(value); if (normalized.code !== 'CANCELLED') error.value = normalized.message }
   let retryTimer: ReturnType<typeof setTimeout> | undefined
-  function setRetry(until = 0) {
+  let providerLimited = false
+  function setRetry(until = 0, limited = false) {
+    providerLimited = limited
     clearTimeout(retryTimer)
     retryAt = until
     cooldownUntil.value = until
@@ -90,7 +92,8 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   }
   function resetWindow() { windowGeneration++; cancel(windowRequest); windowRequest = null; window.value = null; loading.value = false; setRetry(); lastRequested = -Infinity }
   async function fetchWindow(force = false) {
-    if (disposed || !active.value || matching.value || !preferencesReady.value || !sourcesReady.value || !preferences.value.enabled || !boundSourceEnabled.value || !binding.value || !bindingReady.value || discoveryBusy.value || bindingBusy.value || Date.now() < retryAt) return
+    if (disposed || !active.value || matching.value || !preferencesReady.value || !sourcesReady.value || !preferences.value.enabled || !boundSourceEnabled.value || !binding.value || !bindingReady.value || discoveryBusy.value || bindingBusy.value) return
+    if (Date.now() < retryAt && (providerLimited || Math.abs(deps.current() * 1000 - lastRequested) < 15000)) return
     const sourceTime = deps.current() * 1000 - binding.value.offsetMs
     if (sourceTime < -75000) return
     const current = window.value
@@ -108,8 +111,18 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
         return
       }
       window.value = value; windowError.value = ''; error.value = ''; setRetry()
-    } catch (value) { if (!disposed && token === windowGeneration) { const e = normalizeApiError(value); if (e.code !== 'CANCELLED') { windowError.value = e.message; message(value); setRetry(Date.now() + networkRetryDelay(networkPolicy.value.frequency,e.retryAfterSeconds)); if(deps.title && !e.retryAfterSeconds && e.code !== 'RATE_LIMITED')void autoMatch(true) } } }
-    finally { if (token === windowGeneration) { windowRequest = null; loading.value = false } }
+    } catch (value) {
+      if (disposed || token !== windowGeneration) return
+      const failure = normalizeApiError(value)
+      if (failure.code === 'CANCELLED') return
+      windowError.value = failure.message
+      message(value)
+      const delay = networkRetryDelay(networkPolicy.value.frequency, failure.retryAfterSeconds)
+      setRetry(Date.now() + delay, failure.code === 'RATE_LIMITED')
+      if (deps.title && !failure.retryAfterSeconds && failure.code !== 'RATE_LIMITED') void autoMatch(true)
+    } finally {
+      if (token === windowGeneration) { windowRequest = null; loading.value = false }
+    }
   }
   async function loadSources() { try { const [value, policy] = await Promise.all([GetSetting(DANMAKU_SOURCE_SETTINGS_KEY),GetSetting(NETWORK_POLICY_KEY)]); if (!disposed) { sources.value = decodeSourceSettings(value); networkPolicy.value = decodeNetworkPolicy(policy); if (!binding.value || !sourceEnabled(sources.value, provider.value)) provider.value = sources.value.defaultProvider; sourcesReady.value = true } } catch (value) { if (!disposed) message(value) } }
   void preferenceStore.load()
@@ -176,7 +189,7 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
     const current = () => !disposed && key === deps.key() && token === discoveryGeneration && identity === matchIdentity.value
     try {
       windowGeneration++;cancel(windowRequest);windowRequest=null;loading.value=false
-      const request=danmakuAPI.match({retryProviders: providers,localKey:key,title,year:deps.year?.()||'',kind:deps.kind?.()||'',episodeLabel:label,durationMs:Math.round((deps.duration?.()||0)*1000),positionMs:Math.round(deps.current()*1000)})
+      const request=danmakuAPI.match({...(providers.length ? { retryProviders: providers } : {}),localKey:key,title,year:deps.year?.()||'',kind:deps.kind?.()||'',episodeLabel:label,durationMs:Math.round((deps.duration?.()||0)*1000),positionMs:Math.round(deps.current()*1000)})
       discoveries.add(request)
       let result
       try{result=await own(request)}finally{discoveries.delete(request)}

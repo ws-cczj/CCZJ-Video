@@ -25,6 +25,7 @@ export function useViewActivity(enabled: () => boolean = () => true, scope: 'vis
   onActivated(() => { activated.value = true })
   onDeactivated(() => { activated.value = false })
   onMounted(() => {
+    if (typeof document === 'undefined') return
     if (subscribers++ === 0) {
       nativeHidden.value = false
       nativeMinimized.value = false
@@ -41,6 +42,7 @@ export function useViewActivity(enabled: () => boolean = () => true, scope: 'vis
     updateVisibility()
   })
   onBeforeUnmount(() => {
+    if (typeof document === 'undefined') return
     if (--subscribers === 0) {
       document.removeEventListener('visibilitychange', updateVisibility)
       detachWindowEvents.forEach(detach => detach())
