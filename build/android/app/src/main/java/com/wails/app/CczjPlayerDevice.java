@@ -51,7 +51,7 @@ final class CczjPlayerDevice {
     }
     void interruption(String reason) {
         if (closed) return;
-        // Chromium owns audio focus; another native request would compete with it.
+        // Audio focus belongs to the active playback engine. Only forward interruptions here.
         webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('cczj:player-interruption',{detail:" + JSONObject.quote(reason) + "}))", null);
     }
     String state() {

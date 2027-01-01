@@ -234,6 +234,15 @@ func GetSourceParamsDoc(sourceKey string) (*SourceParamsDoc, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ops := collect.RuleOperations(src); ops != nil {
+		doc := &SourceParamsDoc{BaseUrl: src.ApiUrl}
+		for _, name := range []string{"list", "categories", "search", "detail", "play"} {
+			if spec, ok := ops[name]; ok {
+				doc.QueryAc = append(doc.QueryAc, SourceParamDoc{Name: name, Desc: spec, Example: spec})
+			}
+		}
+		return doc, nil
+	}
 	return &SourceParamsDoc{
 		BaseUrl: src.ApiUrl,
 		PathParams: []SourceParamDoc{

@@ -10,7 +10,7 @@ import { NETWORK_POLICY_KEY, decodeNetworkPolicy, networkRetryDelay } from '../.
 import { matchEpisode, normalizeWorkTitle } from './matching'
 
 type Pending = { cancel?: () => unknown }
-export function useDanmaku(deps: { key: () => string; current: () => number; title?: () => string; episode?: () => string; duration?: () => number; year?:()=>string; kind?:()=>string }) {
+export function useDanmaku(deps: { introMs?: () => number; key: () => string; current: () => number; title?: () => string; episode?: () => string; duration?: () => number; year?:()=>string; kind?:()=>string }) {
   const preferenceStore = useDanmakuPreferencesStore()
   const { preferences, ready: preferencesReady } = storeToRefs(preferenceStore)
   const sources = ref(decodeSourceSettings('')), sourcesReady = ref(false)
@@ -97,14 +97,33 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
     const sourceTime = deps.current() * 1000 - binding.value.offsetMs
     if (sourceTime < -75000) return
     const current = window.value
-    if (!force && current && sourceTime >= current.startMs && sourceTime < current.endMs - 15000) return
-    if (windowRequest && Math.abs(deps.current() * 1000 - lastRequested) < 15000) return
+    const position = Math.max(0, sourceTime)
+    const hasLookback = current && (current.startMs === 0 || position - current.startMs >= 9999)
+    if (!force && current && hasLookback && position < current.endMs - 15000) {
+      // A jump back into the existing window supersedes a distant in-flight seek.
+      if (windowRequest && Math.abs(deps.current() * 1000 - lastRequested) >= 15000) {
+        windowGeneration++
+        cancel(windowRequest)
+        windowRequest = null
+        loading.value = false
+      }
+      return
+    }
+    if (windowRequest && deps.current() * 1000 >= lastRequested - 1 &&
+        deps.current() * 1000 - lastRequested < 15000) return
     cancel(windowRequest); const token = ++windowGeneration, key = deps.key()
     const request = danmakuAPI.window(key, deps.current() * 1000); windowRequest = request; lastRequested = deps.current() * 1000; loading.value = true
     try {
       const value = await own(request)
       if (disposed || token !== windowGeneration || key !== deps.key()) return
       if (value.provider !== binding.value?.episode.provider || value.episodeId !== binding.value?.episode.episodeId) return
+      const now = Math.max(0, deps.current() * 1000 - binding.value.offsetMs)
+      if (now + 1 < value.startMs || now > value.endMs) {
+        windowRequest = null
+        loading.value = false
+        if (Math.abs(deps.current() * 1000 - lastRequested) > 1000) void fetchWindow()
+        return
+      }
       if (deps.title && (value.warnings.includes('pool_empty') ||
           (!value.items.length && value.warnings.includes('segment_not_found')))) {
         void autoMatch(true)
@@ -178,6 +197,44 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
     catch (value) { if (!disposed && token === generation) message(value); return false }
     finally { discoveries.delete(request); if (token === generation) { bindingBusy.value = false; void fetchWindow() } }
   }
+  const timingError = ref('')
+  watch(binding, () => { timingError.value = '' })
+  async function adjustTiming(offsetMs: number | null) {
+    const prior = binding.value
+    if (!prior || busy.value || !active.value || disposed) return
+    const token = generation
+    const next: DanmakuBindingValue = {
+      ...prior, timingMode: offsetMs === null ? 'auto' : 'manual',
+      offsetMs: offsetMs ?? prior.autoOffsetMs ?? 0,
+    }
+    bindingBusy.value = true
+    timingError.value = ''
+    windowGeneration++
+    cancel(windowRequest)
+    windowRequest = null
+    loading.value = false
+    try {
+      // A committed edit belongs to the episode even when the player is closed.
+      await danmakuAPI.bind(next)
+      if (disposed || generation !== token || binding.value !== prior) return
+      binding.value = next
+      if (prior.offsetMs !== next.offsetMs) {
+        windowError.value = ''
+        error.value = ''
+        lastRequested = -Infinity
+        if (!providerLimited) setRetry()
+        const position = Math.max(0, deps.current() * 1000 - next.offsetMs)
+        if (window.value && (position < window.value.startMs || position >= window.value.endMs)) window.value = null
+      }
+    } catch (failure) {
+      if (!disposed && token === generation && binding.value === prior) timingError.value = normalizeApiError(failure).message
+    } finally {
+      if (!disposed && token === generation) {
+        bindingBusy.value = false
+        void fetchWindow()
+      }
+    }
+  }
   async function autoMatch(force=false, providers: string[] = []) {
     if (disposed || !active.value || (!force && Date.now() < retryAt) || busy.value || !preferencesReady.value || !sourcesReady.value || !bindingReady.value || !preferences.value.enabled) return
     const title = deps.title?.().trim() || '', label = deps.episode?.() || '', selected = sources.value.defaultProvider
@@ -189,7 +246,7 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
     const current = () => !disposed && key === deps.key() && token === discoveryGeneration && identity === matchIdentity.value
     try {
       windowGeneration++;cancel(windowRequest);windowRequest=null;loading.value=false
-      const request=danmakuAPI.match({...(providers.length ? { retryProviders: providers } : {}),localKey:key,title,year:deps.year?.()||'',kind:deps.kind?.()||'',episodeLabel:label,durationMs:Math.round((deps.duration?.()||0)*1000),positionMs:Math.round(deps.current()*1000)})
+      const request=danmakuAPI.match({...(deps.introMs?.() ? { introMs: deps.introMs() } : {}),...(providers.length ? { retryProviders: providers } : {}),localKey:key,title,year:deps.year?.()||'',kind:deps.kind?.()||'',episodeLabel:label,durationMs:Math.round((deps.duration?.()||0)*1000),positionMs:Math.round(deps.current()*1000)})
       discoveries.add(request)
       let result
       try{result=await own(request)}finally{discoveries.delete(request)}
@@ -250,5 +307,5 @@ export function useDanmaku(deps: { key: () => string; current: () => number; tit
   }
   function retry() { if (!preferencesReady.value || preferenceStore.unsaved) void preferenceStore.retry(); if(Date.now()<retryAt)return; error.value = ''; windowError.value = ''; if (!sourcesReady.value) void loadSources(); if (!bindingReady.value) void loadBinding(deps.key()); if (!binding.value) { autoAttempted = ''; void autoMatch() } else void fetchWindow(true) }
   onBeforeUnmount(() => { disposed = true; generation++; cancelDiscovery(); resetWindow(); for (const request of pending) cancel(request); pending.clear(); window.value = null })
-  return { preferences, preferencesReady, sources, sourcesReady, boundSourceEnabled, binding, window, candidates, episodes, provider, error, busy, loading, status, cooldownUntil, retryScheduled, attempts, traceId, discoveryResult, bind, unbind, cancelDiscovery, search: (query: string) => discover('search', query), resolve: (ref: string) => discover('episodes', ref), retry }
+  return { adjustTiming, timingError, bindingBusy, preferences, preferencesReady, sources, sourcesReady, boundSourceEnabled, binding, window, candidates, episodes, provider, error, busy, loading, status, cooldownUntil, retryScheduled, attempts, traceId, discoveryResult, bind, unbind, cancelDiscovery, search: (query: string) => discover('search', query), resolve: (ref: string) => discover('episodes', ref), retry }
 }

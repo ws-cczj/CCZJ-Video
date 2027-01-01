@@ -184,6 +184,18 @@ export async function readDetailCache(
     return null
   }
 
+  const video = detail.video
+  try {
+    const allowed = await AppMod.CanReadCachedVideo({
+      source: sourceKey, id: String(video.vod_id || vodId), name: video.vod_name || '',
+      category: video.type_name || '', class_name: video.vod_class || '', tags: video.vod_tag || '',
+    })
+    if (!allowed || epoch !== generation || entries[key] !== entry) return null
+  } catch {
+    // A failed policy read must fall back to the guarded detail request.
+    return null
+  }
+
   // A hit refreshes recency and is therefore the LRU signal.
   entry.accessedAt = Date.now()
   persistDetails.schedule()

@@ -25,6 +25,7 @@ function caption(episode: Episode): string {
   if (/^第\s*\d+\s*集$/.test(name) || /^Episode\s+\d+$/i.test(name)) return ''
   return name.replace(/^第\s*\d+\s*集[·：:\s]+/, '')
 }
+const showTitles = computed(() => visible.value.some(({ episode }) => !!caption(episode)))
 async function locate(): Promise<void> {
   group.value = Math.floor(props.current / 20)
   await nextTick()
@@ -46,25 +47,25 @@ watch(() => props.current, () => { if (props.open) void locate() })
         <Button size="sm" variant="text" :aria-pressed="descending" @click="descending = !descending"><Icon name="list" :size="15" />{{ t(descending ? 'shortDrama.descending' : 'shortDrama.ascending') }}</Button>
       </div>
     </div>
-    <p v-if="episodes[current] && caption(episodes[current]!)" class="drama-current cczj-flex-shrink-0 cczj-line-clamp-2">{{ t('shortDrama.playing') }} · {{ label(episodes[current]!) }}</p>
-    <nav class="drama-ranges cczj-flex cczj-gap-3 cczj-overflow-x-auto" :aria-label="t('shortDrama.episodeRanges')">
+    <nav v-if="groups.length>1" class="drama-ranges cczj-flex cczj-gap-3 cczj-overflow-x-auto" :aria-label="t('shortDrama.episodeRanges')">
       <Button v-for="range in groups" :key="range.index" class="drama-range" size="sm" variant="text" :aria-pressed="range.index === group" @click="group = range.index">{{ range.label }}</Button>
     </nav>
-    <div class="drama-episode-grid cczj-grid cczj-gap-4 cczj-min-h-0 cczj-overflow-y-auto">
+    <div :key="group" :class="{'drama-episode-list':showTitles}" class="drama-episode-grid cczj-grid cczj-gap-4 cczj-min-h-0 cczj-overflow-y-auto">
       <Button v-for="{episode:ep,index} in visible" :key="index" class="drama-episode cczj-relative" variant="text" :aria-current="index === current ? 'true' : undefined" :aria-label="label(ep)" :title="label(ep)" @click="emit('select',index)">
-        <span class="drama-episode-number">{{ ep.ep_num }}</span>
+        <span class="drama-episode-number">{{showTitles ? t('shortDrama.currentEpisode',{num:ep.ep_num}) : ep.ep_num}}</span>
         <span v-if="caption(ep)" class="drama-episode-name cczj-line-clamp-2">{{ caption(ep) }}</span>
-        <span v-if="index === current" class="drama-current-dot cczj-absolute" aria-hidden="true" />
-        <span v-if="index === current" class="cczj-sr-only">{{ t('shortDrama.playing') }}</span>
-        <Icon v-else-if="progress(index) > 0" class="drama-watched cczj-absolute" name="check" :size="11" />
+        <span v-if="index === current && !showTitles" class="drama-current-dot cczj-absolute" aria-hidden="true" />
+        <span v-if="index === current" :class="showTitles?'drama-playing':'cczj-sr-only'">{{ t('shortDrama.playing') }}</span>
+        <progress v-if="progress(index)>0" class="episode-progress cczj-absolute" :value="progress(index)" max="100" :aria-label="label(ep)" />
+        <Icon v-if="index!==current && progress(index) >= 99" class="drama-watched cczj-absolute" name="check" :size="11" />
       </Button>
     </div>
   </div>
 </template>
 
 <style scoped>
+.episode-progress { bottom:3px; left:10%; width:80%; height:3px; accent-color:var(--accent); }
 .drama-catalog-count { color: var(--text-secondary); font-size: calc(13rem / 14); }
-.drama-current { margin: 0; color: var(--text-secondary); font-size: calc(13rem / 14); line-height: 1.5; }
 .drama-ranges { @apply cczj-flex-shrink-0; border-bottom: 1px solid #ffffff0c; scrollbar-width: none; }
 .drama-range { @apply cczj-flex-shrink-0 cczj-relative; min-height: 44px; padding: 8px 12px; font-size: calc(12rem / 14); font-weight: 400; border-radius: 0; }
 .drama-range[aria-pressed=true] { color: var(--accent); }
@@ -79,4 +80,11 @@ watch(() => props.current, () => { if (props.open) void locate() })
 .drama-episode-name { white-space: normal; overflow-wrap: anywhere; }
 .drama-current-dot { top: 6px; right: 6px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 .drama-watched { top: 5px; right: 5px; color: #ffffff5c; }
+.drama-episode-list { grid-template-columns:minmax(0,1fr); }
+.drama-episode-list .drama-episode { padding-inline:12px; @apply cczj-text-left; }
+.drama-episode-list .drama-episode :deep(.ui-btn__content) { @apply cczj-flex-row cczj-justify-start cczj-gap-5; }
+.drama-episode-list .drama-episode-number { @apply cczj-flex-shrink-0; font-size:calc(14rem / 14); }
+.drama-episode-list .drama-episode-name { @apply cczj-min-w-0 cczj-flex-1; font-size:calc(13rem / 14); }
+.drama-playing { @apply cczj-flex-shrink-0; font-size:calc(12rem / 14); }
+.drama-episode-list .episode-progress { left:12px; width:calc(100% - 24px); }
 </style>

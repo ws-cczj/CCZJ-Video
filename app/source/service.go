@@ -4,6 +4,7 @@ import (
 	"cczjVideo/app/apperror"
 	"cczjVideo/app/applog"
 	"cczjVideo/app/cache"
+	"cczjVideo/app/collect"
 	"cczjVideo/app/db"
 	"cczjVideo/app/files"
 	"cczjVideo/app/model"
@@ -108,6 +109,14 @@ func (s *Service) Strategy(ctx context.Context, key, config string) (err error) 
 		return err
 	}
 	defer release()
+	row, err := db.GetSourceByKeyContext(ctx, key)
+	if err != nil {
+		return err
+	}
+	row.StrategyConfig = config
+	if err := collect.ValidateVideoRules(row); err != nil {
+		return err
+	}
 	if err := db.SetSourceStrategyConfigContext(ctx, key, config); err != nil {
 		return err
 	}
@@ -230,6 +239,9 @@ func (s *Service) ImportContext(ctx context.Context, payload Payload, origin str
 	if err := model.ValidateSourceKey(key); err != nil {
 		return "", apperror.Wrap(apperror.Validation, err, "来源标识无效")
 	}
+	if err := collect.ValidateVideoRules(payload.Source); err != nil {
+		return "", err
+	}
 	if payload.Version < 0 || payload.Version > 2 {
 		return "", apperror.New(apperror.Unsupported, "来源备份格式版本不受支持")
 	}
@@ -325,4 +337,20 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// ExportRule writes only a validated reusable template, without source identity or samples.
+func (s *Service) ExportRule(ctx context.Context, dataDir, base, raw string) (string, error) {
+	if _, err := collect.PreviewRules(ctx, base, raw, "list", "{}", "", false); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(dataDir, "exports")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", apperror.Wrap(apperror.Storage, err, "无法创建导出目录")
+	}
+	path, err := files.WriteUnique(ctx, dir, "source_rule_*.json", func(w io.Writer) error { _, err := io.WriteString(w, raw); return err })
+	if err != nil {
+		return "", apperror.Wrap(apperror.Storage, err, "导出规则失败")
+	}
+	return path, nil
 }

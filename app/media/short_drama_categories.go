@@ -45,7 +45,7 @@ func (s *Service) ShortDramaCategories(ctx context.Context, sourceKey string) ([
 	if len(names) > db.MaxSourceCategories {
 		return nil, apperror.New(apperror.Corrupt, "来源分类数量超出范围")
 	}
-	rows, err = db.ExportSourceTypesContext(ctx, sourceKey)
+	rows, err = db.VisibleSourceTypesContext(ctx, sourceKey)
 	if err != nil {
 		return nil, err
 	}

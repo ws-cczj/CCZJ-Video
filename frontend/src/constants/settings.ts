@@ -32,4 +32,5 @@ export const Settings = Object.freeze({
   sourceSearchMode: 'source_search_mode',
   themeCustoms: 'theme_customs',
   themeID: 'theme_id',
+  springAppearance: 'spring_appearance_v1',
 } as const)

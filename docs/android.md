@@ -40,23 +40,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build/android/build.ps1 `
 
 预览包名是 `com.cczj.video.preview`，验收包名是 `com.cczj.video.acceptance`。桌面显示名为 `CCZJ Video`，由 [strings.xml](../build/android/app/src/main/res/values/strings.xml) 的 `app_name` 提供，Manifest 引用该资源；显示名称调整保持既有包名与签名，以便覆盖安装保留数据。`-SkipFrontend` 只用于前端已构建且之后没有改动的情况。Release 签名选择、不可调试 APK 检查与 GitHub 文件准备见 [发布流程](releases.md)。
 
-## Wails 3.0.0 桥接补丁
+## Wails 3.2.0 桥接补丁
 
-2026-11-16 核对本机实际解析的 Go 模块、CLI、前端声明、锁文件和已安装 `@wailsio/runtime` 均为 3.0.0。Go 为 1.26.2、Node 为 24.18.0；构建入口在独立进程内选择 JDK 17+ 和已安装 NDK。`GOWORK=off` 用于模块解析、overlay 生成及原生编译，避免工作区替换与构建副本使用不同模块图。补丁只写入 `build/android/gen`，模块缓存保持原样；版本不一致或被补丁锚点对应的上游实现变化时明确失败。
+核对本机实际解析的 Go 模块、CLI、前端声明、锁文件和已安装 `@wailsio/runtime` 均为 3.2.0。Go 为 1.26.2、Node 为 24.18.0；构建入口在独立进程内选择 JDK 17+ 和已安装 NDK。`GOWORK=off` 用于模块解析、overlay 生成及原生编译，避免工作区替换与构建副本使用不同模块图。补丁只写入 `build/android/gen`，模块缓存保持原样；版本不一致或被补丁锚点对应的上游实现变化时明确失败。
 
-本次完成 Go 应用编译／vet、前端类型／生产构建、绑定生成（233 个方法，无生成器警告）、CSS 复用／生成数据、文档链接、前端架构边界和架构清单重建。Android 使用 JDK 21、NDK 28.2.13676358，经现有入口完成 ARM64 acceptance Debug 包构建；未安装或启动设备。此次核对发现的两个投屏类名没有对应样式或代码消费者，后续发布前已移除。桌面原生运行、模式切换超时与恢复、播放／投屏、取消交接、Activity 重建及退出仍待用户验收；iOS 编译与运行尚未验证。
+绑定生成包含 240 个方法。桌面原生运行、模式切换超时与恢复、播放／投屏、取消交接、Activity 重建及退出仍待用户验收。iOS 编译与运行尚未验证。
 
-| 链路 | 3.0.0 源码证据与实际风险 | 当前适配及移除条件 |
+| 链路 | 3.2.0 源码证据与实际风险 | 当前适配及移除条件 |
 | --- | --- | --- |
 | 绑定结构化错误 | `messageprocessor_call.go` 保留包装后的 CallError，但 `handleRuntimeCallForAndroid` 仍使用 `fail(err.Error())`，JNI 响应丢失 cause 内的 code／requestId | 严格替换错误分支，序列化 CallError 并显式处理序列化失败；api/androidTransport 解码 cause。上游 JNI 直接提供等价结构化错误且现有前端能解码后移除 |
 | 显式应用退出 | `androidApp.destroy()` 为空，`Quit` 调用该方法；预期调用服务关闭钩子并结束 Activity／进程，源码路径缺少这一步 | 构建副本调用 cleanup，随后由现有 WailsBridge.finishApplication 结束宿主。Activity detach／重建继续使用原来的桥接生命周期。上游提供同等退出与清理语义后移除 |
 | 提前取消交接 | `processCallCancelMethod` 仅查询 runningCalls；Java 工作已进入 JNI、Go 尚未登记 cancel 时，信号可以先到达并丢失 | Java 的控制取消绕过业务队列；Go 副本在同一锁内保留最多 128 个、一分钟过期的早到取消，登记时消费。上游实现等价交接且与 Java 队列及 WebView 释放契约匹配后移除 |
 
-这些是当前版本的框架源码证据与并发风险，本轮没有设备复现。Go／JS 的 Call=0、CancelCall=10 与项目 WailsJSBridge 的分流一致；前端通过 setTransport 接入，保留已取消调用的正常取消回执及真实迟到错误。Java 的 dispatcher、callback closed 检查和 Activity 引用交接属于项目侧适配，需与框架的取消登记分别检查。源码依据为 [Android 入口](https://github.com/wailsapp/wails/blob/v3.0.0/v3/pkg/application/application_android.go)、[调用处理](https://github.com/wailsapp/wails/blob/v3.0.0/v3/pkg/application/messageprocessor_call.go)及[应用退出](https://github.com/wailsapp/wails/blob/v3.0.0/v3/pkg/application/application.go)。
+这些是当前版本的框架源码证据与并发风险，本轮没有设备复现。Go／JS 的 Call=0、CancelCall=10 与项目 WailsJSBridge 的分流一致；前端通过 setTransport 接入，保留已取消调用的正常取消回执及真实迟到错误。Java 的 dispatcher、callback closed 检查和 Activity 引用交接属于项目侧适配，需与框架的取消登记分别检查。源码依据为 [Android 入口](https://github.com/wailsapp/wails/blob/v3.2.0/v3/pkg/application/application_android.go)、[调用处理](https://github.com/wailsapp/wails/blob/v3.2.0/v3/pkg/application/messageprocessor_call.go)及[应用退出](https://github.com/wailsapp/wails/blob/v3.2.0/v3/pkg/application/application.go)。
 
 供后续设备复现的最小操作分别为：调用一个返回 MarshalError 的绑定并检查 cause 的 code／requestId；服务有在途工作时从应用退出入口检查关闭钩子及进程结束；发起可取消长请求后立即取消，并在多个长请求占用 Java 工作线程时重复，检查原生取消到达和后台工作释放。当前缺少这三条在本轮构建上的设备日志与时间对照，无法据此认定 Android 功能已验证。
 
-2026-11-20 复查 Wails v3.1.0 和主分支 `26809ff`，JNI 仍将绑定错误转换为字符串，Android 的 `destroy()` 仍为空，取消处理仍只查找已登记调用。结构化错误已有本项目提交的 #6345，优先在该 PR 继续补证。#5859 与 #6234 涉及在途回调、Activity 重建与 WebView 释放，应与用户显式调用 `App.Quit()` 的退出语义分开复现。早到取消可独立验证，在实际 Android 顺序和作用域明确后再提出窄改动。当前补丁继续适用于锁定的 3.0.0。此次上游核对基于源码，尚缺同一最小应用的 Android 对照日志。 [结构化错误 PR](https://github.com/wailsapp/wails/pull/6345) · [Activity 生命周期 PR](https://github.com/wailsapp/wails/pull/6234) · [Android 入口](https://github.com/wailsapp/wails/blob/26809ff62e7c257725432e92e6be6538347b2c1d/v3/pkg/application/application_android.go) · [调用处理](https://github.com/wailsapp/wails/blob/26809ff62e7c257725432e92e6be6538347b2c1d/v3/pkg/application/messageprocessor_call.go)
+复查 Wails v3.2.0 和主分支 [b5f7665](https://github.com/wailsapp/wails/blob/b5f76654cdf0e070dd5d00bef20046044981ba6b/v3/pkg/application/application_android.go)。[结构化错误 PR](https://github.com/wailsapp/wails/pull/6345) 和 [取消交接 PR](https://github.com/wailsapp/wails/pull/6613) 对应前两类传输问题。[Activity 重建 PR](https://github.com/wailsapp/wails/pull/6234) 与[显式退出 PR](https://github.com/wailsapp/wails/pull/6849) 应分开验收。上游提案只请求关闭任务，不强制结束进程，仍须核对进程保留时再次启动的行为。最小复现为在生成的 Android 应用注册退出钩子与服务清理回调，通过绑定调用 App.Quit，核对调用次数、Run 返回和任务关闭，再单独重建 Activity 确认未提前关闭。已在 3.2.0 的临时副本中核对上游 PR 三个文件的 Git 对象，运行 Windows 共享退出相关测试并完成 Android 双架构 Go 编译及两种 Java 模板编译。设备退出、Activity 重建和进程保留后的重新启动尚未验收。
 
 ## 覆盖升级与数据排查
 
@@ -91,6 +91,9 @@ wails3 task android:dev DEVICE=emulator-5554
 普通桌面 `wails3 dev` 不会自动替换模拟器中已内嵌的页面。热更新用于界面迭代，发布和原生验收仍需重新构建 APK。
 
 ## 平台能力与入口
+
+春节图标由主题服务通过 WailsJSBridge.setSpringIcon 请求 MainActivity 切换 [activity-alias](https://developer.android.com/guide/topics/manifest/activity-alias-element)。DefaultLauncher 和 SpringLauncher 都指向同一 MainActivity，Android 13 起批量切换，旧版先启用目标再停用原入口。红金 CCZJ 图标为 drawable/cczj_spring.png，桌面与前端复用相同 PNG。无常驻定时任务，应用关闭跨过日期边界时下次启动切换。需核对桌面缓存、升级后原快捷方式、运行中恢复与桌面启动；系统设置页仍可显示应用级常规图标。
+
 
 播放打断由 `usePlaybackInterruptions` 协调媒体身份、用户意图及宿主可见性。Android `CczjPlayerDevice` 在Activity生命周期内接收 `ACTION_AUDIO_BECOMING_NOISY`，通过已有WebView事件通知暂停；耳机断开后不会因回前台或重新获得焦点自动外放。宿主onStop（实际PiP除外）与前端visibilitychange取消手势／临时倍速并保存进度，只有本控制器暂停的同一媒体、用户仍要求播放时才在回前台恢复。用户暂停、系统媒体按钮暂停、换媒体、主动跳转及离场会使旧恢复记录失效。系统媒体按钮沿用浏览器Media Session接口，监听由当前播放器持有和清理；切换普通／全屏不更换媒体会话，PiP进入中及实际PiP保留原会话。
 
@@ -191,6 +194,16 @@ MuMu 的接收测试还需要完成 Kodi 首次启动权限流程，开启 UPnP 
 
 投屏诊断按 `cast_device_id` 和 `cast_session_id` 串联各次控制请求，RPC 的 request／operation 身份保留。`cast.discovery.*` 记录接口、查询次数、收到／拒绝的回复与耗时；`cast.description.*` 区分发现后设备描述失败；`cast.soap.*` 记录操作、HTTP 状态、UPnP 错误码、响应大小／摘要和耗时；`cast.status` 记录接收端播放状态、媒体归属及位置。重新发现同一设备保留已有会话和目标媒体身份。空设备列表不等于视频错误，SOAP 成功或媒体匹配不等于解码成功；持续 STOPPED／ERROR_OCCURRED、其他媒体与无法取得状态分别显示。日志不保存原始视频响应和完整带签名查询地址。
 
+## Android 短剧原生播放
+
+手机短剧使用 HTTP(S) 且地址可识别为 m3u8 时，由 [NativeDramaPlayer](../frontend/src/player/shortDrama/NativeDramaPlayer.vue) 经 [nativeSurface](../frontend/src/player/shortDrama/nativeSurface.ts) 调用 WailsJSBridge 的 dramaCommand 和 dramaMove。主 Activity 将 [CczjDramaSurface](../build/android/app/src/main/java/com/wails/app/CczjDramaSurface.java) 放在 WebView 下方，只有当前短剧视口及祖先容器透明。手势提交、回弹、抽屉与控制栏仍由 Vue 持有。原生全屏在当前方向隐藏系统栏和导航栏，退出恢复。原生进度条支持拖动定位，滑动预览图保留在兼容播放器。
+
+同一播放场景持有一个 ExoPlayer、一个 TextureView 和一块 Surface。切集更新 MediaSource，输出面保留。临时脱离窗口时保留 SurfaceTexture，在新回调里核对有效性再挂回，失败则释放后重新绑定。关闭场景、页面重载和 Activity 销毁都释放资源。播放器事件按 owner、revision 和媒体 ID 隔离。首帧信号后等待纹理更新，120 毫秒后允许解码回退，诊断会区分两者。短剧首次等待超过 12 秒、已起播后持续缓冲超过 15 秒或播放器失败时切回 WebView；也可在播放设置中手动切换，本次会话后续使用兼容路径。
+
+仅 Android 引入 AndroidX Media3 ExoPlayer 与 HLS 1.5.1（Apache-2.0），使用同一 Builder 的预加载管理器。当前缓冲至少 4 秒或覆盖剩余节目后只预备相邻一项，目标为开头 1.5 秒，按分片粒度读取，12 秒仍未完成时释放。24 MiB 是播放器缓冲目标，不是进程内存硬上限。视频通过受能力路径保护的 `/__cczj/android-hls` 传输，子清单、分片和密钥继续由 Go 代理改写和校验。原生模式不并行启动 WebView 视频预热，不共享 IndexedDB 分片。升级时核查预加载 API、首帧媒体身份及播放线程释放顺序。参考 [Media3 预加载管理](https://developer.android.com/media/media3/exoplayer/preloading-media/preloadmanager/manage-play)、[纹理生命周期](https://developer.android.com/reference/android/view/TextureView.SurfaceTextureListener)与[输出表面选择](https://developer.android.com/media/media3/exoplayer/surface)。
+
+验收应对照同源同集冷启动与预热，覆盖快速上下滑动、反向取消、长按、断网、切后台、输出设备断开、失焦、选集、返回和全屏。重点检查 WebView 透明区域、首帧、旧音轨及内存回落。构建通过不能证明实际合成顺序和改善幅度。
+
 ## 卡顿与内存指标
 
 移动主标签点击、进栈及返回在开启动效时复用 `route/visual_transition`。从路由提交起算，`mount_ms` 是到进入钩子的时间，`frame_delay_ms` 是到首个帧回调的累计时间，`first_gap_ms` 是首对回调时间戳之差。过渡在回调前结束时对应字段缺省。手指拖动预览不当作自动转场。总时长包含动画设定的时间，不能直接当作卡顿时长或硬件帧率。
@@ -270,9 +283,9 @@ python scripts/test-typography-android.py --device emulator-5554
 
 ## 移动路由共享背景
 
-上述短剧录像对应此前等待首帧再交接的版本。当前针对用户反馈调整为：主动上下翻页按动画时长完成，手势绑定到固定短剧区域，静默刷新仍可保留旧画面；进度条抬高并扩大触摸区，拖动放大轨道与滑块，选集紧邻简介，全屏位于右下角。暂停播放图标与失败页的非按钮区域也允许开始翻页。此轮只进行编译、类型、样式与文档静态检查及安装交付，尚待用户在 MuMu／真机确认拖动、长按、连续上下翻页、缓冲／失败后的恢复与全屏行为，不能用此前录像宣称当前手感已验收。
+上述短剧录像对应此前等待首帧再交接的版本。当前针对用户反馈调整为：主动上下翻页按动画时长完成，手势绑定到固定短剧区域，静默刷新仍可保留旧画面；进度条抬高并扩大触摸区，拖动放大轨道与滑块，剧名下方提供选集与下一集，全屏位于右下角。暂停播放图标与失败页的非按钮区域也允许开始翻页。此轮只进行编译、类型、样式与文档静态检查及安装交付，尚待用户在 MuMu／真机确认拖动、长按、连续上下翻页、缓冲／失败后的恢复与全屏行为，不能用此前录像宣称当前手感已验收。
 
-后续交互调整将标题改为纯文本，简介在下方直接展示至多两行并跳转已有详情页；时间常驻进度条下方，全屏图标缩为 16px，保留 44px 触摸范围。拖动预览复用现有目标帧采样器，仅在拖动时创建预览解码器。手机首页可提前准备首部推荐，推荐模式随机换剧并预热下一部，剧场模式按集顺序播放并预热下一集；没有上一项时大幅下拉触发刷新。会话、网络额度与媒体缓存边界见[短剧播放](development.md#短剧播放)。本次仅完成静态检查和 APK 构建；打包时 ADB 没有在线设备，未完成覆盖安装或设备行为复验。最新构建日志在 `dist/audit/android-performance/drama-queue-final-build.log`，此前录屏不作为这些新交互的通过依据。
+手机竖屏观看时，点剧名打开简介与详情入口，剧名同行可追剧和收藏，下方显示选集和可用的下一集入口，清屏保留进度和播放控制。自动适配仅在裁去少量左右边缘时等比铺满，横向和比例差异较大的视频完整显示，手选适配仍有效。推荐上划换剧，追剧上划切集。手势按方向锁定、位移和最近速度判断，预留系统边缘，取消不换集。参考 [Android Pager 的目标页与落位状态](https://developer.android.com/develop/ui/compose/layouts/pager)。`short_drama_step` 的 elapsed_ms 从提交滑动算到撤下封面，detail_ms 含落位与详情等待，presented 表示是否收到呈现回调。详见[短剧播放](development.md#短剧播放)。当前手感、黑屏、流量和帧率尚待 MuMu 与实体手机对照。
 
 手机播放器按钮位置回归使用 `python scripts/test-mobile-player-layout.py --device emulator-5554`，只操作 acceptance 包。复用原生绑定与媒体服务，验证普通播放／全屏的右上角线路入口、底部弹幕开关、线路抽屉和 320／360px 控件边界；结束恢复来源、设置与页面。界面截图使用无时间码的本地验收片，弱网测试片自带的时间码不属于播放器界面。截图与结果位于 `dist/audit/mobile-player-layout`。
 

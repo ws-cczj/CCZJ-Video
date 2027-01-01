@@ -195,7 +195,7 @@ export class Source {
             /**
              * 策略配置（JSON 字符串，DB 列，用于自定义数据源参数组合）
              * 
-             * 视频源里装的是 collect.StrategyConfig（v2）；小说与漫画源里装的是
+             * 视频源里装的是 采集策略（v2）或自定义接口（v3）；小说与漫画源里装的是
              * provider.Document（v3）。两种文档共用这一列，靠 version 与 sources.kind
              * 一起区分，谁也不会去解析另一种。
              * @member

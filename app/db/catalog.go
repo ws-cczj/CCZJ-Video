@@ -151,7 +151,7 @@ func writeCatalogProjection(ctx context.Context, tx *sqlx.Tx, resolver *catalogI
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if v == nil || strings.TrimSpace(v.VodId.String()) == "" || strings.TrimSpace(v.VodName) == "" {
+		if v == nil || strings.TrimSpace(v.VodId.String()) == "" || strings.TrimSpace(v.VodName) == "" || RestrictedVideo(v) {
 			continue
 		}
 		gid, gtid, err := resolver.upsertVideo(tx, v)
@@ -324,7 +324,7 @@ func (r *catalogIdentityResolver) resolveTypeID(exec sqlx.Ext, typeName string) 
 		if candidateNorm == "" || (!strings.Contains(candidateNorm, normalized) && !strings.Contains(normalized, candidateNorm)) {
 			continue
 		}
-		if utf8.RuneCountInString(candidateNorm)-utf8.RuneCountInString(normalized) <= 1 && utf8.RuneCountInString(normalized)-utf8.RuneCountInString(candidateNorm) <= 1 {
+		if abs(utf8.RuneCountInString(candidateNorm)-utf8.RuneCountInString(normalized)) <= 1 && initialTypeCollectEnabled(candidate.Name) == initialTypeCollectEnabled(typeName) {
 			return candidate.ID, nil
 		}
 	}
@@ -824,8 +824,16 @@ func ExportSourceTypes(sourceKey string) ([]SourceTypeExport, error) {
 	return ExportSourceTypesContext(context.Background(), sourceKey)
 }
 func ExportSourceTypesContext(ctx context.Context, sourceKey string) ([]SourceTypeExport, error) {
+	return sourceTypeRows(ctx, sourceKey, "")
+}
+
+func VisibleSourceTypesContext(ctx context.Context, sourceKey string) ([]SourceTypeExport, error) {
+	return sourceTypeRows(ctx, sourceKey, " AND "+sourceTypeVisibilityClause("source_types", privacy.unlocked.Load()))
+}
+
+func sourceTypeRows(ctx context.Context, sourceKey, filter string) ([]SourceTypeExport, error) {
 	var out []SourceTypeExport
-	err := ReadDB().SelectContext(ctx, &out, `SELECT source_type_id,parent_type_id,manual_short_drama,COALESCE(global_type_id,0) global_type_id,type_name FROM source_types WHERE source_key=? ORDER BY source_type_id`, sourceKey)
+	err := ReadDB().SelectContext(ctx, &out, `SELECT source_type_id,parent_type_id,manual_short_drama,COALESCE(global_type_id,0) global_type_id,type_name FROM source_types WHERE source_key=?`+filter+` ORDER BY source_type_id`, sourceKey)
 	return out, err
 }
 
@@ -857,6 +865,9 @@ func writeSourceTypes(ctx context.Context, tx *sqlx.Tx, sourceKey string, rows [
 	}
 	defer stmt.Close()
 	for _, r := range rows {
+		if err := ensureCategoryDefault(ctx, tx, r.TypeName); err != nil {
+			return err
+		}
 		value := sourceTypeUpsertRow{SourceKey: sourceKey, SourceTypeID: r.SourceTypeID, ParentTypeID: r.ParentTypeID, ManualShortDrama: r.ManualShortDrama, GlobalTypeID: r.GlobalTypeID, TypeName: r.TypeName}
 		if _, err = stmt.ExecContext(ctx, value); err != nil {
 			return fmt.Errorf("import source types: %w", err)

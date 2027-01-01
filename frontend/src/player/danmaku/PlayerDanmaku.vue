@@ -11,14 +11,33 @@ import { defaultDanmakuPreferences, type DanmakuPreferences } from './preference
 import { useDanmaku } from './useDanmaku'
 import DanmakuCanvas from './DanmakuCanvas.vue'
 import { isDanmakuProvider } from '../../constants/danmakuSources'
-const props=defineProps<{mediaKey:string;mediaTitle:string;mediaYear?:string;mediaKind?:string;episodeLabel:string;current:number;duration:number;playing:boolean;fullscreen:boolean;mobile:boolean;interactive:boolean;host?:HTMLElement;video:()=>HTMLVideoElement|null}>()
+const props=defineProps<{mediaKey:string;introMs:number;mediaTitle:string;mediaYear?:string;mediaKind?:string;episodeLabel:string;current:number;duration:number;playing:boolean;fullscreen:boolean;mobile:boolean;interactive:boolean;host?:HTMLElement;video:()=>HTMLVideoElement|null}>()
 const emit=defineEmits<{prepared:[key:string,status:string]}>()
 const {t,te}=useI18n()
-const {preferences,preferencesReady,sourcesReady,boundSourceEnabled,binding,window:comments,error,busy,status,cooldownUntil,retryScheduled,attempts,traceId,retry}=useDanmaku({key:()=>props.mediaKey,current:()=>props.current,title:()=>props.mediaTitle,year:()=>props.mediaYear||'',kind:()=>props.mediaKind||'',episode:()=>props.episodeLabel,duration:()=>props.duration})
+const {adjustTiming,timingError,bindingBusy,preferences,preferencesReady,sourcesReady,boundSourceEnabled,binding,window:comments,error,busy,status,cooldownUntil,retryScheduled,attempts,traceId,retry}=useDanmaku({introMs:()=>props.introMs,key:()=>props.mediaKey,current:()=>props.current,title:()=>props.mediaTitle,year:()=>props.mediaYear||'',kind:()=>props.mediaKind||'',episode:()=>props.episodeLabel,duration:()=>props.duration})
 const advanced=ref(false)
 const opened=ref(false),panel=ref<HTMLElement>(),panelLeft=ref('16px'),viewportWidth=ref(640)
 watch(()=>[opened.value,preferences.value.enabled,preferences.value.fontFamily],([open,enabled,family])=>{if((open||enabled)&&family==='sans')void ensureDanmakuTypeface()},{immediate:true})
 const items=computed(()=>comments.value?.items??[]),enabled=computed(()=>preferences.value.enabled)
+const timingDraft = ref(0)
+const timingInvalid = ref(false)
+const manual = computed(() => binding.value?.timingMode === 'manual')
+const timingGap = computed(() => {
+ const b = binding.value
+ if (!b?.episode.durationMs || !b.localDurationMs) return 0
+ const gap = b.localDurationMs - b.episode.durationMs
+ return Math.abs(gap) >= 10000 && Math.abs(gap) <= 180000 ? Math.round(gap / 100) / 10 : 0
+})
+function seconds(value: number) {
+ return (value > 0 ? '+' : '') + String(value)
+}
+watch([binding,opened,advanced], () => { timingInvalid.value = false; timingDraft.value = (binding.value?.offsetMs ?? 0) / 1000 }, { immediate:true })
+function editTiming(seconds: number) {
+ keepOpen()
+ hoverOpened = false
+ timingInvalid.value = false
+ timingDraft.value = seconds
+}
 const canvas = ref<InstanceType<typeof DanmakuCanvas>>()
 const interaction = computed(() => canvas.value?.interaction)
 const sourceName=computed(()=>sourceLabel(binding.value?.episode.provider ?? ''))
@@ -98,7 +117,7 @@ defineExpose({open,close,back,scheduleClose,toggle,ready:preferencesReady,engage
 <template>
  <DanmakuCanvas v-if="preferences.enabled&&sourcesReady&&boundSourceEnabled&&binding"
    :key="JSON.stringify([mediaKey, binding.episode.provider, binding.episode.episodeId])" ref="canvas"
-   :items="items" :offset="binding.offsetMs" :preferences="preferences" :current="current" :playing="playing"
+   :items="items" :start="comments?.startMs ?? 0" :end="comments?.endMs ?? 0" :offset="binding.offsetMs" :preferences="preferences" :current="current" :playing="playing"
    :interactive="interactive&&!opened" :video="video" />
  <Teleport :to="host||'body'">
   <Transition name="cczj-danmaku-panel">
@@ -132,6 +151,23 @@ defineExpose({open,close,back,scheduleClose,toggle,ready:preferencesReady,engage
         <DanmakuRange v-if="preferences.textStyle==='stroke'" :label="t('danmaku.strokeWidth')" :value="preferences.strokeWidth" :min="0" :max="4" :step="0.25" :display="Number(preferences.strokeWidth.toFixed(2))+' px'" @change="preferences.strokeWidth=$event" />
         <Button class="cczj-danmaku-reset" variant="secondary" @click="resetAppearance">{{t('danmaku.resetAppearance')}}</Button>
        </template>
+      </fieldset>
+      <fieldset v-if="!advanced && binding && enabled && boundSourceEnabled" class="cczj-danmaku-appearance cczj-danmaku-availability" :disabled="busy" @pointerdown="hoverOpened=false;keepOpen()" @focusin="hoverOpened=false">
+       <legend aria-live="polite">{{t('danmaku.syncLabel')}} · {{t(manual ? 'danmaku.manualTiming' : 'danmaku.autoTiming', {seconds:seconds(binding.offsetMs / 1000)})}}</legend>
+       <div class="cczj-danmaku-number-row cczj-flex-wrap">
+        <NumberField :model-value="timingDraft" @validity="timingInvalid=!$event" :min="-3600" :max="3600" :step="0.5" :ariaLabel="t('danmaku.offset')" @update:model-value="editTiming" />
+        <Button size="sm" variant="primary" :disabled="timingInvalid" :loading="bindingBusy" @click="adjustTiming(Math.round(timingDraft*1000))">{{t('danmaku.applyTiming')}}</Button>
+       </div>
+       <p class="cczj-danmaku-hint">{{t('danmaku.offsetHint')}}</p>
+       <div class="cczj-flex cczj-flex-wrap cczj-gap-2">
+        <Button size="sm" variant="secondary" @click="adjustTiming(0)">{{t('danmaku.zeroTiming')}}</Button>
+        <Button v-if="manual" size="sm" variant="secondary" @click="adjustTiming(null)">{{t('danmaku.restoreAuto')}}</Button>
+       </div>
+       <template v-if="timingGap && !manual && !binding.autoOffsetMs">
+        <p class="cczj-danmaku-hint">{{t('danmaku.timingGap',{seconds:Math.abs(timingGap)})}}</p>
+        <Button size="sm" variant="secondary" @click="adjustTiming(Math.round(timingGap*1000))">{{t('danmaku.useGap',{seconds:seconds(timingGap)})}}</Button>
+       </template>
+       <p v-if="timingError" class="cczj-danmaku-error" role="alert">{{t('danmaku.timingFailed')}} {{timingError}}</p>
       </fieldset>
       <Button v-if="!advanced" class="cczj-danmaku-advanced-link" variant="text" :disabled="!preferencesReady" @click="changePage(true)"><span>{{t('danmaku.advancedSettings')}}</span><Icon name="chevron-right" :size="16"/></Button>
       <p v-if="status!=='ready'" class="cczj-danmaku-status" role="status">{{t(`danmaku.states.${status}`)}}</p>

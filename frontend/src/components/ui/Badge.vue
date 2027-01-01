@@ -8,14 +8,14 @@ defineProps<{
 
 <template>
   <span
-    class="ui-badge cczj-inline-flex cczj-items-center cczj-gap-2"
+    class="ui-badge cczj-max-w-full cczj-min-w-0 cczj-inline-flex cczj-items-center cczj-gap-2"
     :class="[
       `ui-badge--${variant || 'default'}`,
       { 'ui-badge--dot': dot },
     ]"
   >
     <span v-if="dot" class="ui-badge__dot cczj-flex-shrink-0"></span>
-    <span class="ui-badge__content"><slot /></span>
+    <span class="ui-badge__content cczj-truncate"><slot /></span>
   </span>
 </template>
 
@@ -47,17 +47,18 @@ defineProps<{
 }
 .ui-badge--primary {
   background: var(--accent-alpha-10);
-  @apply cczj-text-accent;
+  @apply cczj-text-accent-readable;
 }
 .ui-badge--success {
   background: var(--success-alpha-10);
-  @apply cczj-text-success;
+  color: var(--success-text, var(--success));
 }
 .ui-badge--warning {
   background: var(--warning-alpha-10);
   color: var(--warning-text);
 }
 .ui-badge--danger {
-  @apply cczj-bg-danger-alpha cczj-text-danger;
+  @apply cczj-bg-danger-alpha;
+  color: var(--danger-text, var(--danger));
 }
 </style>

@@ -14,9 +14,10 @@ import (
 const shortDramaCursorPrefix = "scope1:"
 
 type dramaCategoryCursor struct {
-	ID   string `json:"i"`
-	Page int    `json:"p"`
-	Done bool   `json:"d,omitempty"`
+	Token string `json:"c,omitempty"`
+	ID    string `json:"i"`
+	Page  int    `json:"p"`
+	Done  bool   `json:"d,omitempty"`
 }
 type dramaCursor struct {
 	Signature string                `json:"s"`
@@ -81,7 +82,7 @@ func readDramaCursor(req ShortDramaPageReq, apiURL string, ids []string) (*drama
 	}
 	seen := map[string]bool{}
 	for _, row := range cursor.Types {
-		if !known[row.ID] || seen[row.ID] || row.Page < 1 || row.Page > 1001 {
+		if len(row.Token) > 2048 || !known[row.ID] || seen[row.ID] || row.Page < 1 || row.Page > 1001 {
 			return nil, apperror.New(apperror.Validation, "短剧分页无效")
 		}
 		seen[row.ID] = true
@@ -100,5 +101,8 @@ func (c *dramaCursor) next() (string, bool, error) {
 	}
 	c.Page++
 	raw, err := json.Marshal(c)
+	if len(raw) > 48000 {
+		return "", false, apperror.New(apperror.Corrupt, "短剧分页数据过长")
+	}
 	return shortDramaCursorPrefix + base64.RawURLEncoding.EncodeToString(raw), more, err
 }

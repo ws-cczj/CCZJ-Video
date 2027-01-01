@@ -231,6 +231,7 @@ func DataDir() string {
 
 // Close 退出前先把 WAL 排空再断开。
 func Close() {
+	clearVideoSession()
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 	if instance == nil {

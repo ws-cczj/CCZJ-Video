@@ -12,6 +12,27 @@ export class Binding {
      * @param {Partial<Binding>} [$$source = {}] - The source object to create the Binding.
      */
     constructor($$source = {}) {
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {string | undefined}
+             */
+            this["timingMode"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["autoOffsetMs"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
+             * @type {number | undefined}
+             */
+            this["localDurationMs"] = undefined;
+        }
         if (!("localKey" in $$source)) {
             /**
              * @member
@@ -50,10 +71,10 @@ export class Binding {
      * @returns {Binding}
      */
     static createFrom($$source = {}) {
-        const $$createField1_0 = $$createType0;
+        const $$createField4_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("episode" in $$parsedSource) {
-            $$parsedSource["episode"] = $$createField1_0($$parsedSource["episode"]);
+            $$parsedSource["episode"] = $$createField4_0($$parsedSource["episode"]);
         }
         return new Binding(/** @type {Partial<Binding>} */($$parsedSource));
     }
@@ -334,6 +355,13 @@ export class MatchRequest {
         if (/** @type {any} */(false)) {
             /**
              * @member
+             * @type {number | undefined}
+             */
+            this["introMs"] = undefined;
+        }
+        if (/** @type {any} */(false)) {
+            /**
+             * @member
              * @type {string[] | undefined}
              */
             this["retryProviders"] = undefined;
@@ -405,10 +433,10 @@ export class MatchRequest {
      * @returns {MatchRequest}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType1;
+        const $$createField1_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("retryProviders" in $$parsedSource) {
-            $$parsedSource["retryProviders"] = $$createField0_0($$parsedSource["retryProviders"]);
+            $$parsedSource["retryProviders"] = $$createField1_0($$parsedSource["retryProviders"]);
         }
         return new MatchRequest(/** @type {Partial<MatchRequest>} */($$parsedSource));
     }

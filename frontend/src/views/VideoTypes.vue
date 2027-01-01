@@ -1,69 +1,149 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { createRequestScope } from '../api/requestScope'
+import { onBackendEvent } from '../api/events'
+import { useGeneration } from '../composables/useGeneration'
+import { useViewActivity } from '../composables/useViewActivity'
 import { tr } from '../locales'
-import { GetGlobalTypes, SetGlobalTypeCollectEnabled, SyncGlobalTypes } from '../api/app'
+import { GetVideoPrivacy, UpdateVideoPrivacy, GetGlobalTypes, SetGlobalTypeCollectEnabled } from '../api/app'
 import { useErrorStore } from '../stores/error'
 import { useVideoStore } from '../stores/video'
 import Icon from '../components/Icon.vue'
-import { Button, Badge, Spinner, Empty } from '../components/ui'
+import { Button, Modal, Badge, Spinner, Empty } from '../components/ui'
 import { presentationProfile } from '../platform/presentation'
 
 const errorStore = useErrorStore()
 const videoStore = useVideoStore()
 const mobile = presentationProfile().ui === 'mobile'
 
-const types = ref<any[]>([])
+type Category = NonNullable<Awaited<ReturnType<typeof GetGlobalTypes>>[number]>
+const types = ref<Category[]>([])
+const active = useViewActivity(() => true, 'committed')
+const scope = createRequestScope()
 const loading = ref(false)
+const failed = ref(false)
 const searchKey = ref('')
-
 const filteredTypes = computed(() => {
-  if (!searchKey.value) return types.value
-  const q = searchKey.value.toLowerCase()
-  return types.value.filter((t: any) =>
-    (t.TypeName || '').toLowerCase().includes(q)
-  )
+  const q = searchKey.value.trim().toLowerCase()
+  return q ? types.value.filter(row => row.TypeName.toLowerCase().includes(q)) : types.value
 })
 
-const collectEnabledCount = computed(() => types.value.filter((t: any) => t.CollectEnabled === 1).length)
+const generation = useGeneration()
+let pending = false
 
 async function loadTypes() {
+  if (!active.value) return
+  if (busy.value || batchBusy.value || loading.value) {
+    pending = true
+    return
+  }
+  const request = generation.begin()
+  pending = false
   loading.value = true
   try {
-    types.value = (await GetGlobalTypes()) || []
-  } catch (e: any) {
-    errorStore.fromError(tr('videoTypes.loadFailed'), e, 'VideoTypes')
+    const [state, rows] = await Promise.all([scope.run(GetVideoPrivacy), scope.run(GetGlobalTypes)])
+    if (!generation.isCurrent(request)) return
+    privacy.value = state
+    // The service orders enabled items first. Keep the current page order
+    // while reconciling aliases, removals and newly collected categories.
+    const next = new Map((rows ?? []).filter((row): row is Category => !!row).map(row => [row.Id, row]))
+    const ordered: Category[] = []
+    for (const row of types.value) {
+      const updated = next.get(row.Id)
+      if (updated) {
+        ordered.push(updated)
+        next.delete(row.Id)
+      }
+    }
+    types.value = ordered.concat([...next.values()])
+    failed.value = false
+  } catch (error) {
+    if (!generation.isCurrent(request)) return
+    failed.value = true
+    errorStore.fromError(tr('videoTypes.loadFailed'), error, 'VideoTypes')
   } finally {
-    loading.value = false
+    if (generation.isCurrent(request)) {
+      loading.value = false
+      if (pending) void loadTypes()
+    }
   }
 }
 
 const batchBusy = ref(false)
+const privacy = ref<{Unlocked:boolean} | null>(null)
+const promptOpen = ref(false)
+let taps = 0
+let lastTap = 0
+function tapTitle() {
+  if (!privacy.value || privacy.value.Unlocked || disabled.value || promptOpen.value) return
+  const now = performance.now()
+  taps = now - lastTap > 800 ? 1 : taps + 1
+  lastTap = now
+  if (taps === 5) {
+    taps = 0
+    promptOpen.value = true
+  }
+}
+const busy = ref(false)
+const password = ref('')
+const warning = ref('')
+const disabled = computed(() => busy.value || batchBusy.value || loading.value)
 
-async function toggleCollect(typeRow: any) {
-  const newEnabled = typeRow.CollectEnabled === 1 ? false : true
+function closePassword() {
+  promptOpen.value = false
+  password.value = warning.value = ''
+}
+
+async function updatePrivacy(op: string, typeName = '', hidden = false) {
+  if (!op || disabled.value) return
+  busy.value = true
+  warning.value = ''
   try {
-    await SetGlobalTypeCollectEnabled({ type_name: typeRow.TypeName, enabled: newEnabled })
-    await loadTypes()
-    videoStore.notifyRefresh()
-  } catch (e: any) {
-    errorStore.fromError(tr('videoTypes.setTypeStatusFailed', { name: typeRow.TypeName }), e, 'VideoTypes')
+    const state = await UpdateVideoPrivacy({action:op, password:password.value, type_name:typeName, hidden})
+    if (state.Failure) {
+      warning.value = tr(state.Failure === 'cooldown' ? 'videoTypes.cooldown' : 'videoTypes.incorrect')
+      password.value = ''
+      return
+    }
+    privacy.value = state
+    closePassword()
+    if (op === 'lock' || op === 'unlock') {
+      // Dispose kept routes and their in-flight requests across visibility changes.
+      types.value = []
+      searchKey.value = ''
+      window.location.reload()
+    } else if (op === 'hide') {
+      pending = true
+    }
+  } catch (e) {
+    errorStore.fromError(tr('videoTypes.privacyFailed'), e, 'VideoTypes')
+  } finally {
+    busy.value = false
+    if (pending) void loadTypes()
   }
 }
 
-async function syncTypes() {
+async function toggleCollect(typeRow: Category) {
+  if (disabled.value) return
+  busy.value = true
+  const newEnabled = typeRow.CollectEnabled !== 1
   try {
-    const count = await SyncGlobalTypes()
-    errorStore.info(tr('videoTypes.syncDone'), tr('videoTypes.syncedCount', { count }), '', 'VideoTypes')
-    await loadTypes()
-  } catch (e: any) {
-    errorStore.fromError(tr('videoTypes.syncFailed'), e, 'VideoTypes')
+    await SetGlobalTypeCollectEnabled({ type_name: typeRow.TypeName, enabled: newEnabled })
+    typeRow.CollectEnabled = newEnabled ? 1 : 0
+    pending = true
+    videoStore.notifyRefresh()
+  } catch (e) {
+    errorStore.fromError(tr('videoTypes.setTypeStatusFailed', { name: typeRow.TypeName }), e, 'VideoTypes')
+  } finally {
+    busy.value = false
+    if (pending) void loadTypes()
   }
 }
 
 async function toggleAllCollect(enable: boolean) {
-  if (batchBusy.value) return
+  if (disabled.value) return
   batchBusy.value = true
-  const targets = types.value.filter(t => t.CollectEnabled !== (enable ? 1 : 0))
+  const targets = types.value.filter(t => !(enable && t.Hidden) && t.CollectEnabled !== (enable ? 1 : 0))
   let ok = 0
   let fail = 0
   for (const t of targets) {
@@ -71,74 +151,68 @@ async function toggleAllCollect(enable: boolean) {
       await SetGlobalTypeCollectEnabled({ type_name: t.TypeName, enabled: enable })
       t.CollectEnabled = enable ? 1 : 0
       ok++
-    } catch (e: any) {
+    } catch (e) {
       fail++
       errorStore.fromError(tr('videoTypes.setTypeFailed', { name: t.TypeName }), e, 'VideoTypes')
     }
   }
   if (targets.length > 0) {
+    pending = true
     videoStore.notifyRefresh()
     errorStore.info(tr('videoTypes.batchDone'), tr('videoTypes.batchOk', { ok }) + (fail > 0 ? tr('videoTypes.batchFail', { fail }) : ''), '', 'VideoTypes')
   }
   batchBusy.value = false
+  if (pending) void loadTypes()
 }
 
-onMounted(async () => {
-  await loadTypes()
-})
+watch(active, (visible, _, onCleanup) => {
+  if (!visible) return
+  void loadTypes()
+  const refresh = () => void loadTypes()
+  const stop = onBackendEvent('collect:done', refresh)
+  const stopImport = onBackendEvent('source:created', refresh)
+  onCleanup(() => {
+    stop()
+    stopImport()
+    generation.invalidate()
+    scope.cancel()
+    loading.value = pending = false
+    taps = 0
+    closePassword()
+  })
+}, { immediate: true })
 </script>
 
 <template>
   <div class="video-types-page">
     <header v-if="!mobile"><h1 class="page-title cczj-text-2xl cczj-font-bold">{{ tr('videoTypes.title') }}</h1></header>
-    <!-- 状态栏 -->
-    <div class="status-card">
-      <div class="status-header">
-        <h3 class="status-title">{{ tr('videoTypes.collectionStatus') }}</h3>
-        <div class="status-actions">
-          <Button variant="secondary" size="sm" @click="loadTypes">
-            <Icon name="refresh" :size="12" /> {{ tr('common.refresh') }}
-          </Button>
-        </div>
-      </div>
-      <div class="status-grid">
-        <div class="status-item">
-          <span class="status-label">{{ tr('videoTypes.collectEnabled') }}</span>
-          <span class="status-value" :class="{ active: collectEnabledCount > 0 }">
-            {{ collectEnabledCount }} / {{ types.length }}
-          </span>
-        </div>
-      </div>
-    </div>
-
-    <!-- 类型列表 -->
     <div class="types-card">
       <div class="types-header">
-        <h3 class="types-title">{{ tr('videoTypes.typesTitle') }}</h3>
+        <h3 class="types-title" tabindex="0" @click="tapTitle"
+          @keydown.enter.prevent="!$event.repeat && tapTitle()" @keydown.space.prevent="!$event.repeat && tapTitle()">{{ tr('videoTypes.typesTitle') }}</h3>
         <div class="types-actions">
           <div class="search-box">
             <Icon name="search" :size="14" />
             <input v-model="searchKey" type="text" :placeholder="tr('videoTypes.searchPlaceholder')" class="search-input" />
           </div>
-          <Button variant="secondary" size="sm" @click="syncTypes" class="sync-btn">
-            <Icon name="refresh" :size="12" /> {{ tr('videoTypes.sync') }}
-          </Button>
+          <Button v-if="privacy?.Unlocked" size="sm" variant="primary" :disabled="disabled" @click="updatePrivacy('lock')">{{tr('videoTypes.lock')}}</Button>
           <div class="batch-actions">
-            <Button variant="success" size="sm" @click="toggleAllCollect(true)" :disabled="batchBusy" class="batch-btn">
-              <Icon name="check" :size="12" /> {{ tr('videoTypes.enableAll') }}
+            <Button variant="success" size="sm" @click="toggleAllCollect(true)" :disabled="disabled" class="batch-btn">
+              <Icon name="check" :size="12" /> {{ tr(privacy?.Unlocked ? 'videoTypes.enableRegular' : 'videoTypes.enableAll') }}
             </Button>
-            <Button variant="warning" size="sm" @click="toggleAllCollect(false)" :disabled="batchBusy" class="batch-btn">
+            <Button variant="warning" size="sm" @click="toggleAllCollect(false)" :disabled="disabled" class="batch-btn">
               <Icon name="x" :size="12" /> {{ tr('videoTypes.disableAll') }}
             </Button>
           </div>
         </div>
       </div>
 
-      <Spinner v-if="loading" size="sm" :label="tr('common.loading')" />
-      <Empty v-else-if="types.length === 0" :title="tr('videoTypes.emptyTitle')">
+      <Button v-if="failed" size="sm" :disabled="disabled" @click="loadTypes">{{tr('common.retry')}}</Button>
+      <Spinner v-if="loading && !types.length" size="sm" :label="tr('common.loading')" />
+      <Empty v-else-if="!failed && types.length === 0" :title="tr('videoTypes.emptyTitle')">
         <p class="empty-hint">{{ tr('videoTypes.emptyHint') }}</p>
       </Empty>
-      <div v-else class="types-grid">
+      <div v-else-if="types.length" class="types-grid">
         <div
           v-for="row in filteredTypes"
           :key="row.Id"
@@ -149,14 +223,18 @@ onMounted(async () => {
             <span class="type-name">{{ row.TypeName }}</span>
           </div>
           <div class="type-card-right">
-            <button
-              :class="['type-switch', 'collect-switch', { active: row.CollectEnabled === 1 }]"
-              @click.stop="toggleCollect(row)"
-              :title="tr('videoTypes.toggleHint')"
-            >
-              <span class="switch-icon">{{ row.CollectEnabled === 1 ? '✓' : '' }}</span>
-              <span class="switch-label">{{ tr('videoTypes.collect') }}</span>
-            </button>
+            <Badge v-if="row.DefaultBlocked" variant="warning">{{tr('videoTypes.hidden')}}</Badge>
+            <Button v-else-if="privacy?.Unlocked" variant="ghost" size="sm" :disabled="disabled"
+              :aria-label="tr(row.Hidden?'videoTypes.unhide':'videoTypes.hide')+' · '+row.TypeName"
+              @click="updatePrivacy('hide',row.TypeName,!row.Hidden)">
+              {{tr(row.Hidden?'videoTypes.unhide':'videoTypes.hide')}}
+            </Button>
+            <Button size="sm" variant="ghost" class="collect-switch" :class="{ active: row.CollectEnabled === 1 }"
+              :aria-label="tr('videoTypes.collect') + ' · ' + row.TypeName" :aria-pressed="row.CollectEnabled === 1"
+              :disabled="disabled" @click="toggleCollect(row)">
+              <Icon v-if="row.CollectEnabled === 1" name="check" :size="12" />
+              {{ tr('videoTypes.collect') }}
+            </Button>
           </div>
         </div>
         <div v-if="filteredTypes.length === 0" class="types-empty">
@@ -164,6 +242,19 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+    <Modal :model-value="promptOpen" :title="tr('videoTypes.unlock')"
+      width="360px" :show-footer="true" :closable="!busy" :mask-closable="!busy" @update:model-value="v => !v && !busy && closePassword()">
+      <form id="video-privacy" class="cczj-flex cczj-flex-col cczj-gap-6" @submit.prevent="updatePrivacy('unlock')">
+        <label>{{tr('videoTypes.password')}}
+          <input v-model="password" type="password" inputmode="numeric" autocomplete="off" required maxlength="6" :disabled="busy">
+        </label>
+        <span v-if="warning" role="alert" class="cczj-text-danger">{{warning}}</span>
+      </form>
+      <template #footer>
+        <Button :disabled="busy" @click="closePassword">{{tr('common.cancel')}}</Button>
+        <Button variant="primary" type="submit" form="video-privacy" :loading="busy">{{tr('common.confirm')}}</Button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -173,47 +264,13 @@ onMounted(async () => {
   @apply cczj-flex cczj-flex-col cczj-gap-8;
 }
 
-.status-card {
-  background: var(--bg-card);
-  @apply cczj-rounded-lg cczj-border;
-  padding: 20px;
+#video-privacy label {
+  @apply cczj-flex cczj-flex-col cczj-gap-3;
 }
-
-.status-header {
-  @apply cczj-flex cczj-justify-between cczj-items-center cczj-mb-8;
+#video-privacy input {
+  @apply cczj-rounded-md cczj-border cczj-p-5 cczj-text-primary;
+  background: var(--bg-secondary);
 }
-
-.status-title {
-  @apply cczj-text-lg cczj-font-semibold cczj-text-primary;
-  margin: 0;
-}
-
-.status-actions {
-  @apply cczj-flex cczj-gap-4;
-}
-
-.status-grid {
-  @apply cczj-flex;
-  gap: 32px;
-  @apply cczj-flex-wrap;
-}
-
-.status-item {
-  @apply cczj-flex cczj-items-center cczj-gap-4;
-}
-
-.status-label {
-  @apply cczj-text-13 cczj-text-muted;
-}
-
-.status-value {
-  @apply cczj-text-base cczj-font-semibold cczj-text-muted;
-}
-
-.status-value.active {
-  @apply cczj-text-success;
-}
-
 .types-card {
   background: var(--bg-card);
   @apply cczj-rounded-lg cczj-border;
@@ -225,6 +282,8 @@ onMounted(async () => {
 }
 
 .types-title {
+  user-select: none;
+  touch-action: manipulation;
   @apply cczj-text-lg cczj-font-semibold cczj-text-primary;
   margin: 0;
 }
@@ -266,12 +325,12 @@ onMounted(async () => {
 
 .types-grid {
   @apply cczj-grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%,260px), 1fr));
   @apply cczj-gap-5;
 }
 
 .type-card {
-  @apply cczj-flex cczj-justify-between cczj-items-center cczj-px-8-py-6;
+  @apply cczj-flex cczj-flex-wrap cczj-gap-4 cczj-justify-between cczj-items-center cczj-px-8-py-6;
   background: var(--bg-secondary);
   border-radius: 10px;
   border: 1px solid transparent;
@@ -285,7 +344,7 @@ onMounted(async () => {
 }
 
 .type-card-left {
-  @apply cczj-flex cczj-items-center cczj-gap-5;
+  @apply cczj-min-w-0 cczj-flex cczj-items-center cczj-gap-5;
 }
 
 .type-dot {
@@ -300,43 +359,24 @@ onMounted(async () => {
 }
 
 .type-name {
-  @apply cczj-text-base cczj-font-medium cczj-text-primary;
+  @apply cczj-wrap-anywhere cczj-text-base cczj-font-medium cczj-text-primary;
 }
 
 .type-card-right {
-  @apply cczj-flex cczj-gap-3;
+  @apply cczj-flex-shrink-0 cczj-flex cczj-items-center cczj-gap-3;
 }
 
-.type-switch {
-  @apply cczj-flex cczj-items-center cczj-gap-2;
+.type-card .collect-switch {
+  @apply cczj-rounded cczj-text-muted cczj-text-sm;
+  min-width: 5em;
   padding: 5px 10px;
-  @apply cczj-rounded;
   border: 1.5px solid var(--border);
-  background: transparent;
-  @apply cczj-text-sm cczj-cursor-pointer cczj-transition;
 }
 
-.type-switch:hover {
-  border-color: var(--accent-alpha-40);
-}
-
-.switch-icon {
-  @apply cczj-text-11;
-  font-weight: bold;
-}
-
-.switch-label {
-  @apply cczj-font-medium;
-}
-
-.collect-switch {
-  @apply cczj-text-muted;
-}
-
-.collect-switch.active {
-  border-color: var(--success);
-  background: rgba(34, 197, 94, 0.12);
+.type-card .collect-switch.active {
   @apply cczj-text-success;
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
 }
 
 .types-empty {

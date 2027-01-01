@@ -14,7 +14,7 @@
     "check:css-reuse": "node ../scripts/audit-cczj-styles.mjs --check-reuse"
   },
   "dependencies": {
-    "@wailsio/runtime": "3.0.0",
+    "@wailsio/runtime": "3.2.0",
     "hls.js": "1.7.4",
     "markdown-it": "15.0.3",
     "pinia": "^3.0.4",

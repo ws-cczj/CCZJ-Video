@@ -3,6 +3,7 @@
 package cczj
 
 const (
+	SettingSpringAppearance = "spring_appearance_v1"
 	SettingThemeCustoms     = "theme_customs"
 	SettingCloseToTray      = "close_to_tray"
 	SettingWindowWidth      = "window_width"

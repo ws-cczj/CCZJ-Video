@@ -1,5 +1,5 @@
 import { CCZJ } from '../constants/cczj'
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, type Ref } from 'vue'
 import { readStorageBoolean, writeStorage } from '../platform/storage'
 import { createPlayerSettings } from './settings'
 import { GetSetting, SetSetting } from '../api/app'
@@ -28,11 +28,23 @@ function loadDisplayPreferences(): Promise<void> {
   return loading
 }
 
+// A short-drama scene may replace its playback engine without replacing the
+// user's autoplay choice. Both engines and the normal player share this key.
+let nextPreference: Ref<boolean> | undefined
+export function useAutoNext() {
+  const autoNextEnabled = nextPreference ??= ref(readStorageBoolean(CCZJ.Storage.autoNext,true))
+  function toggleAutoNext(): void {
+    const value=!autoNextEnabled.value
+    if(writeStorage(CCZJ.Storage.autoNext,value))autoNextEnabled.value=value
+  }
+  return {autoNextEnabled,toggleAutoNext}
+}
+
 /** Persistence and effective values are shared by settings and media events. */
 export function usePlaybackPreferences(autoplay:()=>boolean, notify:()=>void) {
   const settings=createPlayerSettings()
   const autoPlayEnabled=ref(readStorageBoolean(CCZJ.Storage.autoPlay,autoplay()))
-  const autoNextEnabled=ref(readStorageBoolean(CCZJ.Storage.autoNext,true))
+  const {autoNextEnabled,toggleAutoNext}=useAutoNext()
   const autoResume=ref(settings.read('auto_resume_jump','0')==='1')
   onMounted(()=>{void loadDisplayPreferences()})
   function setHoldSpeed(value:number):void {
@@ -49,10 +61,6 @@ export function usePlaybackPreferences(autoplay:()=>boolean, notify:()=>void) {
   function toggleAutoPlay():void {
     const value=!autoPlayEnabled.value
     if(writeStorage(CCZJ.Storage.autoPlay,value)){autoPlayEnabled.value=value;notify()}
-  }
-  function toggleAutoNext():void {
-    const value=!autoNextEnabled.value
-    if(writeStorage(CCZJ.Storage.autoNext,value))autoNextEnabled.value=value
   }
   function toggleAutoResume():void {
     const value=!autoResume.value

@@ -846,7 +846,7 @@ func probeSource(ctx context.Context, source *model.Source) SourceProbe {
 	ctx, cancel := context.WithTimeout(ctx, sourceProbeTimeout)
 	defer cancel()
 	start := time.Now()
-	result, err := collect.FetchWithStrategy(ctx, strategy, probe.URL)
+	result, err := collect.FetchCatalog(ctx, strategy, 1, collect.FetchOptions{Limit: 1})
 	probe.LatencyMS = time.Since(start).Milliseconds()
 	if err != nil {
 		public := apperror.Public(err)

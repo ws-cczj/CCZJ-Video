@@ -100,6 +100,41 @@ var migrations = []migration{
 		_, err = tx.Exec(`UPDATE global_video SET douban_rating_until=douban_cooldown_until,douban_cooldown_until=NULL WHERE douban_cooldown_until IS NOT NULL AND COALESCE(douban_id,'')<>'' AND COALESCE(douban_search_failures,0)=0`)
 		return err
 	}},
+	{version: 29, note: "补齐未登记的敏感分类", apply: func(tx *sqlx.Tx) error {
+		exists, err := tableExists(tx, "global_types")
+		if err != nil || !exists {
+			return err
+		}
+		var names []string
+		query := "SELECT type_name FROM global_types"
+		for _, table := range []string{"source_types", "source_videos"} {
+			ok, err := tableExists(tx, table)
+			if err != nil {
+				return err
+			}
+			if ok {
+				query += " UNION SELECT DISTINCT type_name FROM " + table + " WHERE type_name IS NOT NULL AND type_name<>''"
+			}
+		}
+		if err := tx.Select(&names, query); err != nil {
+			return err
+		}
+		for _, name := range names {
+			if !lockedCategory(name) {
+				continue
+			}
+			if _, err := tx.Exec("INSERT OR IGNORE INTO global_types(type_name,collect_enabled) VALUES (?,0)", name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}},
+	{version: 30, note: "本机视频隐藏模式与分类可见性", apply: func(tx *sqlx.Tx) error {
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS hidden_video_types (type_key TEXT PRIMARY KEY NOT NULL);`); err != nil {
+			return err
+		}
+		return nil
+	}},
 }
 
 func migrateDefaultTypePolicy(tx *sqlx.Tx) error {

@@ -125,7 +125,11 @@ func (s *Service) shortDramaProviderPage(ctx context.Context, src *model.Source,
 	if len(eligibleIDs) == 0 {
 		return result, nil
 	}
-	cursor, err := readDramaCursor(req, src.ApiUrl, eligibleIDs)
+	identity := src.ApiUrl
+	if strategy.GetStrategyName() == "custom_json" {
+		identity += "\x00" + src.StrategyConfig
+	}
+	cursor, err := readDramaCursor(req, identity, eligibleIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -146,20 +150,7 @@ func (s *Service) shortDramaProviderPage(ctx context.Context, src *model.Source,
 		id := state.ID
 		attempts++
 
-		target := strategy.BuildListUrl(state.Page, collect.FetchOptions{TypeID: id, Limit: 24, Hours: req.RecentDays * 24})
-		if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
-			search, ok := strategy.(interface {
-				BuildCategorySearchURL(string, string, int, int) string
-			})
-			if !ok {
-				return nil, apperror.New(apperror.Unsupported, "该源不支持分类搜索")
-			}
-			target = search.BuildCategorySearchURL(keyword, id, state.Page, req.RecentDays*24)
-			if target == "" {
-				return nil, apperror.New(apperror.Unsupported, "该源不支持分类搜索")
-			}
-		}
-		fetched, err := collect.FetchWithStrategy(ctx, strategy, target)
+		fetched, err := collect.FetchCatalog(ctx, strategy, state.Page, collect.FetchOptions{Cursor: state.Token, TypeID: id, Limit: 24, Hours: req.RecentDays * 24, Keyword: strings.TrimSpace(req.Keyword)})
 		if err != nil {
 			if strings.TrimSpace(req.Keyword) != "" && collect.IsSearchUnsupported(err) {
 				return nil, &apperror.Error{Code: apperror.Unsupported, Message: "该源不支持关键词搜索，请清空关键词继续浏览", Cause: err}
@@ -228,6 +219,7 @@ func (s *Service) shortDramaProviderPage(ctx context.Context, src *model.Source,
 			video.VodContent = ""
 			result.Videos = append(result.Videos, video)
 		}
+		state.Token = fetched.NextCursor
 		state.Done = fetched.Pagecount.Int() <= state.Page || len(fetched.List) == 0 || state.Page >= 1000
 		state.Page++
 	}
@@ -256,13 +248,9 @@ func sourceShortDramaTypes(ctx context.Context, src *model.Source, strategy coll
 		categories[row.SourceTypeID] = row.TypeName
 	}
 	// Metadata is read through the same transport, decoder and network budget.
-	metadataURL := strategy.BuildListUrl(1, collect.FetchOptions{Limit: 1})
-	if categories, ok := strategy.(interface{ BuildCategoriesURL() string }); ok {
-		metadataURL = categories.BuildCategoriesURL()
-	}
 	meta := &collect.FetchResult{}
 	if refreshMetadata {
-		fetched, err := collect.FetchWithStrategy(ctx, strategy, metadataURL)
+		fetched, err := collect.FetchCategories(ctx, strategy)
 		if err != nil {
 			return nil, nil, err
 		}

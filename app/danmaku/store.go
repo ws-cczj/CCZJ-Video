@@ -29,12 +29,14 @@ var Schema = []string{
 type Store struct {
 	database  func() *sql.DB
 	sweepMu   sync.Mutex
+	bindingMu sync.Mutex
 	lastSweep time.Time
 }
 
 type storedBinding struct {
 	Binding
-	Work *matchedWork `json:"matchWork,omitempty"`
+	Work        *matchedWork              `json:"matchWork,omitempty"`
+	Corrections map[string]poolCorrection `json:"corrections,omitempty"`
 }
 
 func decodeBinding(raw []byte, key string) (*Binding, error) {
@@ -49,6 +51,12 @@ func decodeBinding(raw []byte, key string) (*Binding, error) {
 		return nil, errors.New("danmaku binding identity mismatch")
 	}
 	saved.Binding.work = saved.Work
+	for name, correction := range saved.Corrections {
+		if findProvider(name) == nil || len(correction.EpisodeID) > 256 || len(correction.AID) > 256 || len(correction.SeriesID) > 256 || distanceMS(correction.OffsetMS, 0) > 3600000 {
+			delete(saved.Corrections, name)
+		}
+	}
+	saved.Binding.corrections = saved.Corrections
 	return &saved.Binding, nil
 }
 
@@ -74,6 +82,11 @@ func (s *Store) Binding(ctx context.Context, key string) (*Binding, error) {
 	return decodeBinding(raw, key)
 }
 func (s *Store) SaveBinding(ctx context.Context, b Binding) error {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	return s.writeBinding(ctx, b)
+}
+func (s *Store) writeBinding(ctx context.Context, b Binding) error {
 	if err := ValidateBinding(b); err != nil {
 		return err
 	}
@@ -81,7 +94,7 @@ func (s *Store) SaveBinding(ctx context.Context, b Binding) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(storedBinding{Binding: b, Work: b.work})
+	raw, err := json.Marshal(storedBinding{Binding: b, Work: b.work, Corrections: b.corrections})
 	if err != nil {
 		return err
 	}
@@ -89,6 +102,8 @@ func (s *Store) SaveBinding(ctx context.Context, b Binding) error {
 	return err
 }
 func (s *Store) Unbind(ctx context.Context, key string) error {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
 	db, err := s.db()
 	if err != nil {
 		return err

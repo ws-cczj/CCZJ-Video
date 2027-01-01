@@ -9,6 +9,7 @@ export {
 
 export {
     ApplicationModeStatus,
+    CachedVideoAccess,
     CastReceipt,
     DiagCollect,
     DiagDouban,
@@ -50,5 +51,6 @@ export {
     TriggerCollectReq,
     VideoDownloadReq,
     VideoDownloadStatus,
+    VideoPrivacyRequest,
     WindowSizeResp
 } from "./models.js";

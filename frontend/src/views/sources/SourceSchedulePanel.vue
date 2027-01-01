@@ -9,7 +9,7 @@ import { useSourceDisplay, type ScheduleForm } from './useSourceDisplay'
  * 表单对象由页面按 source_key 持有（搜源把卡片挤掉重挂也不丢改动），
  * 这里只改它的字段，开合与保存都交回页面走原来那条链路。
  */
-defineProps<{ sourceKey: string; visible: boolean; form: ScheduleForm | null }>()
+defineProps<{ incremental:boolean; sourceKey: string; visible: boolean; form: ScheduleForm | null }>()
 
 const emit = defineEmits<{
   toggle: []
@@ -30,7 +30,7 @@ const { scheduleStateFor, modeLabel } = useSourceDisplay()
       <div v-if="form.enabled" class="sched-options">
         <div class="sched-row">
           <label>{{ tr('sources.scheduleMode') }}</label>
-          <SelectDropdown v-model="form.mode" :disabled="form.saving" :options="[{ value: 'full', label: tr('sources.fullCollect') }, { value: 'incremental', label: tr('sources.incrementalCollect') }]" size="sm" />
+          <SelectDropdown v-model="form.mode" :disabled="form.saving" :options="[{ value: 'full', label: tr('sources.fullCollect') }, ...(incremental?[{ value: 'incremental', label: tr('sources.incrementalCollect') }]:[])]" size="sm" />
         </div>
         <div class="sched-row">
           <label>{{ tr('sources.intervalMinutes') }}</label>

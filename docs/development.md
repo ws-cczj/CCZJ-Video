@@ -69,7 +69,7 @@ Windows 的 SQLite 位于 `%APPDATA%/CCZJ Video`。浏览器资料目录由 `app
 
 手机视频底栏与页面舞台分开定位，主标签按实测底栏高度保留滚动区域，次级页使用完整高度；进入／返回时离场场景不随底栏出现或消失重排。底栏高度由其 ResizeObserver 发布，卸载断开观察。
 
-`components/VirtualGrid.vue` 统一可见行与缓冲行、动态行高、焦点及滚动恢复，既用于 `VirtualVideoGrid` 的卡片，也用于详情、播放侧栏和选集抽屉；数量由视口和列数决定，不完整挂载全部选集。CSS 负责各场景列数、固定区域和紧凑按钮，网格不改变领域的排序／集号身份。短剧目录按20集分组已有界，保留原交互。列表虚拟化依据 [Vue 官方性能指南](https://vuejs.org/guide/best-practices/performance.html#virtualize-large-lists)。保留页面通过 `sceneMotionKey` 等待舞台完成过渡，业务刷新不扫描 DOM 动画，也不依靠固定延迟补刷。
+`components/VirtualGrid.vue` 统一可见行与缓冲行、动态行高、焦点及滚动恢复，既用于 `VirtualVideoGrid` 的卡片，也用于详情、播放侧栏和选集抽屉；数量由视口和列数决定，不完整挂载全部选集。CSS 负责各场景列数、固定区域和紧凑按钮，网格不改变领域的排序／集号身份。短剧目录每次最多挂载一组 20 集。列表虚拟化依据 [Vue 官方性能指南](https://vuejs.org/guide/best-practices/performance.html#virtualize-large-lists)。保留页面通过 `sceneMotionKey` 等待舞台完成过渡，业务刷新不扫描 DOM 动画，也不依靠固定延迟补刷。
 
 
 同级页面同时进入和退出，保持同一 800ms 位移与 `cubic-bezier(.4,0,.2,1)` 曲线，不能将两页串行播放而暴露空画布。时长按视觉范围分配，进入与退出可不同；参考 [Atlassian 动效调度](https://atlassian.design/foundations/motion/applying-motion)和 [Fluent 动效原则](https://fluent2.microsoft.design/motion)，保留本项目已选择的方向滑动。桌面首页完成首屏加载后，在可见空闲时预先加载共享 `modes/videoViews.ts` 的详情代码模块；不挂载页面或预取业务／媒体数据，离场和销毁取消待执行调度。该优化减小首次导航的模块加载工作，不能代替设备帧率验证。
@@ -96,11 +96,15 @@ Android WebView 缺少 ViewTransition 时，`api/themeReveal.ts` 经 WailsJSBrid
 
 明确选择主题时，`stores/theme.ts` 使用 `motion/themeReveal.ts` 从点击点揭示真实新外观；键盘选择以卡片中心为起点。主题揭示使用 `--cczj-motion-reveal`（默认 1000ms），详情和播放的层级过渡使用 `--cczj-motion-slow`（默认 360ms），可在动效设置中调整；未覆盖项保留旧版速度／风格的计算结果。关闭页面动效或启用减少动态效果时跳过。实现参考 [MDN ViewTransition 示例](https://developer.mozilla.org/en-US/docs/Web/API/ViewTransition#examples)与 [Telegram Android 主题交接](https://github.com/DrKLO/Telegram/blob/3de37c8cfb039452be7398909461da6288babf15/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java#L7480)，没有复制原生窗口动画或引入截图依赖。圆形揭示在支持该 API 且允许页面动效时启用，Android旧WebView使用上述原生圆形揭示，旧宿主桥接缺失才使用颜色渐变；连续选择以最新选择为准，后台、离开与销毁清理临时过渡。持久化按输入顺序进入原设置队列，失败继续显示重试。编辑器的颜色输入保持即时预览，不重复播放整页扩散；手机从主题卡片外缘开始揭示周围界面；布局预览直接读取 layout store 的真实网格规则。
 
-桌面窗口轮廓由 `app/window/appearance_windows.go` 的 `InstallRoundedCorners` 所有，`app.go` 在创建主窗口时装配：Windows 11 优先使用 DWM 圆角偏好，旧版系统使用 8 DIP 半径的原生窗口区域，按尺寸、DPI、最大化与全屏状态变化更新；相同几何不重建区域。成功设置的区域交给 Windows 释放，失败时释放未转交句柄。前端 `App.vue` 只绘制静态边缘高光，不再叠加独立客户区圆角裁切；`TitleBar.vue` 使用根目录应用图标并同步最大化状态。最大化和系统全屏使用矩形边界，手机不装配此能力。系统限制及区域所有权参见 [Windows 桌面圆角](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-rounded-corners)与 [SetWindowRgn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowrgn)。原生四角、调整尺寸、DPI、恢复和全屏仍需设备验收。 缺少 GetDpiForWindow 时改用短期设备上下文读取系统 DPI，获取后立即释放。此窗口 API 回退不代表整个安装包支持旧系统：当前 Wails 3.0.0 声明 Go 1.26.0，[Go 1.21 起最低 Windows 10](https://go.dev/wiki/MinimumRequirements)，[WebView2 109 是最后支持 Windows 8/8.1 的版本](https://blogs.windows.com/msedgedev/2022/12/09/microsoft-edge-and-webview2-ending-support-for-windows-7-and-windows-8-8-1/)。Windows 10/11 为本包目标；Win8 需要独立评估可用工具链与宿主，不能仅修改 manifest 或外观就宣称兼容。
+春节装扮按设备本地时间每年 1 月 1 日到 3 月 1 日含全天启用，午夜、窗口获得焦点和文档恢复可见时重新判断。设置 → 主题外观可关闭。spring_appearance_v1 保存 auto、off 或本季暂停的年份。临时主题覆盖不改写 theme_id，主动换主题保存为常规选择并暂停本季。主题预览与取消不改开关。视频主题复用 happy_new_year，导航、启动标识、标题栏和宿主图标共享 festive。三种模式的浏览界面使用 spring.css 的红金装饰、灯笼和梅枝。播放器与小说、漫画阅读器不挂节日装饰，阅读器保留独立配色。
+
+Windows 在 appearance:spring 事件中分别调用 App.SetIcon 和 SystemTray.SetIcon。[Wails 3.2.0 的实现](https://github.com/wailsapp/wails/blob/v3.2.0/v3/pkg/application/application_windows.go) 已包含 [PR 6502](https://github.com/wailsapp/wails/pull/6502)，由框架更新窗口并释放替换的句柄，项目不再自行发送 WM_SETICON。磁盘 EXE 保留包内常规图标。窗口大小图标、托盘、节后恢复与退出释放待设备验收。
+
+桌面窗口轮廓由 `app/window/appearance_windows.go` 的 `InstallRoundedCorners` 所有，`app.go` 在创建主窗口时装配：Windows 11 优先使用 DWM 圆角偏好，旧版系统使用 8 DIP 半径的原生窗口区域，按尺寸、DPI、最大化与全屏状态变化更新；相同几何不重建区域。成功设置的区域交给 Windows 释放，失败时释放未转交句柄。前端 `App.vue` 只绘制静态边缘高光，不再叠加独立客户区圆角裁切；`TitleBar.vue` 使用根目录应用图标并同步最大化状态。最大化和系统全屏使用矩形边界，手机不装配此能力。系统限制及区域所有权参见 [Windows 桌面圆角](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-rounded-corners)与 [SetWindowRgn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowrgn)。原生四角、调整尺寸、DPI、恢复和全屏仍需设备验收。 缺少 GetDpiForWindow 时改用短期设备上下文读取系统 DPI，获取后立即释放。此窗口 API 回退不代表整个安装包支持旧系统：当前 Wails 3.2.0 声明 Go 1.26.0，[Go 1.21 起最低 Windows 10](https://go.dev/wiki/MinimumRequirements)，[WebView2 109 是最后支持 Windows 8/8.1 的版本](https://blogs.windows.com/msedgedev/2022/12/09/microsoft-edge-and-webview2-ending-support-for-windows-7-and-windows-8-8-1/)。Windows 10/11 为本包目标；Win8 需要独立评估可用工具链与宿主，不能仅修改 manifest 或外观就宣称兼容。
 
 Settings 的桌面 Grid 显式分配标题、搜索、分组和内容区域，窄屏改为单列，原生移动设置由 block 宿主呈现。搜索范围为设置分组名称和说明，不是全字段检索；动态扩展包分组同样参与搜索。桌面分组保留草稿和各自滚动位置，仅实际切换分组时播放短距离位移，返回设置页不重播分组动画，基本设置区块不再独立错峰入场；手机子分组继续沿路由与模式快照恢复。选集律动消费播放器真实播放／缓冲状态，并受面板可见性与动效偏好控制；空状态不再持续漂浮，Toast 退出时保留几何后脱离布局，让其他消息同时移动。`api/events.ts` 的解绑可重复调用，初始化失败清理事件合并资源，开发热更新会移除旧订阅；共享订阅的业务所有者仍负责正常释放，不能绑到首个消费组件的销毁周期。
 
-浅色标签和链接使用独立可读文字角色，`utils/colors.ts` 的 `readableForeground` 对已知卡片／浅底进行有界色阶搜索，主题填充色保持原值。普通小字以 [WCAG 对比度说明](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 的4.5:1为参照，壁纸只按已知表面合成，不声称覆盖任意图片像素。公共 Tag 的 primary／success／danger 与详情展开入口共用规则；小说／漫画及媒体深色表面保留领域配色。
+浅色标签和链接使用独立可读文字角色，`utils/colors.ts` 的 `readableForeground` 对已知卡片／浅底进行有界色阶搜索，主题填充色保持原值。普通小字以 [WCAG 对比度说明](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 的4.5:1为参照，壁纸只按已知表面合成，不声称覆盖任意图片像素。公共 Badge、Tag、卡片悬停标题与侧栏文字使用可读角色。主题按卡片、页面及相应叠色计算，强调文字还检查侧栏悬停和选中底色。深浅表面无法同时达标时，保留候选色中最低对比度最高的一项；小说／漫画及媒体深色表面保留领域配色。
 
 上述行为已进入实现，Windows WebView2、Android WebView 和 iOS 的视觉交接、焦点、系统栏、全屏及连续操作仍需分别由用户验收；不以构建或静态检查声称设备流畅、无闪烁或没有内存泄漏。共享元素从封面展开到详情等更复杂的交接没有作为本次通用路由的承诺。
 
@@ -161,13 +165,54 @@ HLS worker 可同步转移进度回调和成功回调收到的 ArrayBuffer。loa
 
 普通播放的 useSourceCatalog 按已加载作品匹配来源，按来源和站内作品 ID 缓存线路清晰度抽样。sourceProbeCache 在应用文档内保留跨页面结果，两类缓存各最多 256 项，每项限制为 8 Ki 个序列化字符。成功结果 10 分钟内直接复用，最长保留 1 小时供静默刷新；明确未命中保留 10 分钟，临时失败自动退避一分钟，限流遵守 Retry-After。切集和同源切线路复用已有抽样，首次及手动探测以发起时的集号抽样，线路提示显示实际抽样集。重新打开时先显示缓存，过期才用两路并发在后台刷新，手动探测可跳过新鲜期。后台刷新期间已测结果继续可选，离场取消请求。来源和影片变更经 cache:invalidate 清除对应缓存与在途探测，后续打开或手动操作再读取。目录探测结果与视频播放能力分别表达。本机代理在响应头之前返回 EOF 时，只对无请求体的 GET／HEAD 沿同一路由重试一次；HTTP 错误、正文读取错误和写操作不走此重试，仍受原请求取消、超时及冷却约束。上述行为需由用户进行桌面及 MuMu／真机验收，编译检查不代表运行验收通过。
 
+## 自定义视频接口
+
+采集源 → 添加或编辑 → 采集适配 → 自定义 JSON 接口。主表单提供适配选择，高级选项只管理分页和回溯。请求页按用途编辑参数，调试页按实际引用显示变量，并可从样本识别字段后跳到字段映射。规则文件页集中导入、复制、导出、对照和直接编辑。填入公开 HTTP(S) 基地址，可从带查询的地址提取操作路径和常见变量。按操作粘贴脱敏样本，识别候选字段并核对，先本地检查，填写试运行变量后再发送请求。导出的规则只含操作定义，在其他来源中导入时填写新的基地址。编辑来源会沿用其来源标识，改站点请新建来源。表单的请求参数、请求头与请求体分组参考 [Postman 的请求参数编辑](https://learning.postman.com/docs/use/send-requests/create-requests/parameters/)。
+
+`strategy_config` 中的 v3 文档包含 `version: 3`、`strategy: "custom_json"` 和 `operations`。必填 list、detail，可选 categories、search、play。既有 v2 和扩展包沿用[原规范](source-strategy-v2.schema.json)。下列结构可按站点字段调整。
+
+```json
+{
+  "version": 3,
+  "strategy": "custom_json",
+  "operations": {
+    "list": {
+      "path": "/api/videos",
+      "query": {"page":"{page}","size":"{limit}","type":"{category}","hours":"{hours}"},
+      "response": {"list_path":"data.rows","pagecount_path":"data.pages","code_path":"code","ok_codes":["0"]},
+      "fields": {"vod_id":"id","vod_name":"title","vod_pic":"poster","type_name":"category.name","type_id":"category.id"}
+    },
+    "search": {
+      "path": "/api/find",
+      "method": "POST_JSON",
+      "body": {"q":"{keyword}","page":"{page}"},
+      "response": {"list_path":"items"},
+      "fields": {"vod_id":"id","vod_name":"title","type_name":"genre"}
+    },
+    "detail": {
+      "path": "/api/videos/{id}",
+      "response": {"list_path":"data"},
+      "fields": {"vod_id":"id","vod_name":"title"},
+      "lines":"sources","line_name":"name","episodes":"episodes","episode_name":"label","episode_url":"url"
+    }
+  }
+}
+```
+
+- 同源相对路径使用 `path`。GET、POST_JSON、POST_FORM 支持 `query`，后两者支持平面 `body`。键值表分别编辑名称和值，参数名不可重复，值可含等号。页码、数量和小时变量单独作为 JSON 值时为数字，其他值为字符串。支持 `{cursor}` 配合 `next_cursor`，缺失或空游标结束。全量采集上限一万页，重复页停止并报错。短剧分类独立续传。普通搜索按页跳转时重放至多 12 页。
+- 路径以点分层，数组下标从 0 开始，根为 `$`。响应可声明 `code_path`、`ok_codes`、`msg_path`、`list_path`、`page_path`、`pagecount_path`、`total_path`。字段名是目标，值是来源路径。分类接口用 type_id、type_name、type_pid。列表和搜索需要片名、影片 ID 和可核对的分类。站点没有分类时可填写固定 `category_name`。缺少关键词或时间窗支持的入口按能力限制。
+- 详情支持 CMS 的 vod_play_url 和 vod_play_from，或相对单条影片的多线路数组，单线路可省略 lines。独立 play 可按影片 ID 返回整集列表或单个地址。若详情只有剧集 ID，配置 episode_id 和使用 `{episode}` 的同域 GET 直链模板，不为整部剧逐集联网。此模式不解析逐集二次 JSON、动态签名或脚本。
+- 模板上限 64 KiB，样本上限 1 MiB。仅面向公开接口。禁止填写任何凭据，常见认证参数和敏感头会拒绝，固定值与路径会随规则分享。试运行复用正式解码，只显示有界结构及前五项摘要，取消、关闭或换操作时旧结果失效。导出文件使用 `exports/source_rule_*.json`，Android 复用系统分享。
+
 ## 短剧播放
 
-`/short-drama` 在桌面侧栏和移动底栏首页右侧提供入口；移动历史记录保留兼容路由，不再占用底栏。桌面默认进入海报剧场，点击卡片后进入单剧播放器并收起侧栏；随机播放通过 `?view=feed` 进入推荐流。移动默认刷推荐，顶部切到 `?view=theatre` 展示两列选剧列表。`ShortDramaTheatre.vue` 复用 `VideoCard` 和 `useVideoList` 的游标分页、搜索与错误状态，返回剧场保留列表和滚动位置，隐藏列表通过 `enabled` 取消在途请求。新页面不复制首页数组或另建列表请求队列。
+Android 可识别的 HLS 短剧优先走[原生纹理播放](android.md#android-短剧原生播放)。原生与兼容播放器共用手势、选集、收藏、续播位置和进度归属。普通视频、无法识别的地址、旧宿主、桌面和回退状态沿用 VideoPlayer。下述 TsCache 和 WebView 帧回调描述兼容播放器。
+
+`/short-drama` 在桌面侧栏和移动底栏首页右侧提供入口；移动历史记录保留兼容路由，不再占用底栏。桌面默认进入海报剧场，点击卡片后进入单剧播放器并收起侧栏；随机播放通过 `?view=feed` 进入推荐流。移动默认刷推荐，顶部切到 `?view=theatre` 展示两列选剧列表。`ShortDramaTheatre.vue` 复用 `VideoCard` 和 `useVideoList` 的游标分页、搜索与错误状态，返回剧场保留列表和滚动位置，隐藏列表通过 `enabled` 取消在途请求。剧场通过 GetShortDramaHistory 读取当前源最近 12 部可续播短剧。按作品取最后观看的一集，再排除开头 5 秒及已知时长的最后 1 秒，避免完播后重新展示上一集。续播链接用 resume=1 和 ep_num 按实际集号匹配，旧链接仍按索引解析。返回时若最后一次保存晚于列表读取，保存成功后重新读取。
 
 列表通过既有 `GetVideoList.short_drama` 可选字段进入媒体查询，分页和总数计算前即筛掉普通影片；与 `GetRecommend.short_drama` 共用目录中的分类边界，包含来源分类及全局映射，并遵守可见、未回收和当前来源规则。未提供短剧字段的旧列表调用保持普通列表语义。缺失更新时间的来源仍可使用带 id 决胜的游标翻页。`player/shortDrama/useShortDramaFeed.ts` 拥有本地每批最多五部、远端每批最多一页的推荐、单部详情、集数及请求取消；剧场显示或页面隐藏时释放播放器，重新进入后恢复所选剧目与集数，不按标题猜测短剧，也不以普通影片填充不足的数量。
 
-短剧从当前来源的 CMS `list` 获取真实分类，按类型名或已有全局映射识别短剧及子类；界面统一展示，不提供子分类选择或手动归属弹窗。剧场、推荐、本地可见性与采集准入消费同一自动范围，父级禁用包含子类，作品标题不能判断短剧身份。旧 GetShortDramaCategories／SetShortDramaCategories 绑定及 manual_short_drama 导入导出字段保留兼容，但不再扩大短剧的实际范围，也不删除原数据。显式单剧保留自身来源，普通剧场与随机推荐始终锁定当前源。
+短剧从当前来源的 CMS `list`、自定义 categories 或已保存的来源分类获取真实分类，按类型名或已有全局映射识别短剧及子类；界面统一展示，不提供子分类选择或手动归属弹窗。剧场、推荐、本地可见性与采集准入消费同一自动范围，父级禁用包含子类，作品标题不能判断短剧身份。旧 GetShortDramaCategories／SetShortDramaCategories 绑定及 manual_short_drama 导入导出字段保留兼容，但不再扩大短剧的实际范围，也不删除原数据。显式单剧保留自身来源，普通剧场与随机推荐始终锁定当前源。
 
 远端短剧复用 `source_types(source_key,source_type_id) → global_types` 的分类和禁用规则；分类浏览和分类内搜索沿用已声明的类型／关键词参数。`GetShortDramaPage` 在 category_id 中返回有界不透明游标，记录来源、接口、筛选与分类范围摘要、各类页码和下一读取位置；调用方原样续传，不把它当类型 ID。通常每次读取三个分类页，前面无内容时最多尝试五个，整次限时 25 秒；范围最多 128 个分类、游标至多 64 KiB、单次返回至多 100 条。查询结果按实际分类及用户禁用规则校验，再仅缓存目录字段；详情和媒体仍按需获取。列表总数表示本地当前可见缓存条数，不冒充源站全量统计。取消和失败不提交前端游标，已正常写入的目录仍可复用。筛选、来源或分类范围改变后需从首批重建游标。
 
@@ -177,13 +222,13 @@ HLS worker 可同步转移进度回调和成功回调收到的 ArrayBuffer。loa
 
 短剧推荐刷新仅读取当前源的 SQLite 候选，再按需发现同源远端分类。详情、集数和队列准备成功后一起提交，刷新或换剧失败保留当前播放器并反馈错误，同身份重入复用已加载详情。发现过程总限时 30 秒，单次选剧详情限时 15 秒；离场取消请求、计时器和迟到提交。首次推荐以静态提示和剧场入口等待，后台刷新不清空已有画面。
 
-`player/shortDrama/session.ts` 拥有首页与播放器共用的有界会话：进入手机视频首页即可准备首部推荐的数据与开头片段，不挂载播放器或自动出声；离开首页和短剧播放范围取消准备工作。推荐批次随机打乱，每次播放完毕或上划进入另一部短剧，不因标题点击意外切成连续剧模式；剧场路由及主动选集进入同剧顺序队列。播放期间只准备下一项：推荐模式准备下一部的详情和第一集，单剧模式准备下一集；预先确定的目标由实际翻页直接消费，预取远端页的游标仅在使用该目标时提交。队列续接保留至多前 19 项与新一批，初始远端页受 100 条上限约束，不保留无限播放历史。手机推荐流没有上一项时，下拉显示刷新图标和状态，达到阈值后松手发起刷新。松手前回拖或取消触摸可撤销，发起后可用「取消」终止请求并继续当前播放。手机顶部「换一批」使用同一刷新状态。加载／空态复用同一手势，离开观看场景取消手动刷新。刷新指示的阈值与忙碌状态参考 [Android Pull to refresh](https://developer.android.com/develop/ui/compose/components/pull-to-refresh)。
+`player/shortDrama/session.ts` 拥有首页与播放器共用的有界会话：进入手机视频首页即可准备首部推荐的数据与开头片段，不挂载播放器或自动出声；离开首页和短剧播放范围取消准备工作。推荐批次随机打乱，上划或开启自动连播后播完进入另一部短剧，不因标题点击意外切成连续剧模式；剧场路由及主动选集进入同剧顺序队列。播放期间只准备下一项：推荐模式准备下一部的详情和第一集，单剧模式准备下一集；预先确定的目标由实际翻页直接消费，预取远端页的游标仅在使用该目标时提交。队列续接保留至多前 19 项与新一批，初始远端页受 100 条上限约束，不保留无限播放历史。手机推荐流没有上一项时，下拉显示刷新图标和状态，达到阈值后松手发起刷新。松手前回拖或取消触摸可撤销，发起后可用「取消」终止请求并继续当前播放。手机顶部「换一批」使用同一刷新状态。加载／空态复用同一手势，离开观看场景取消手动刷新。刷新指示的阈值与忙碌状态参考 [Android Pull to refresh](https://developer.android.com/develop/ui/compose/components/pull-to-refresh)。
 
-短剧媒体预热复用 `ts-cache/prefetch.ts` 的准入和 `transfer.ts` 的独占传输、清单缓存与分片 LRU，不创建另一套缓存或隐藏解码器。首页只准备一项；播放时等待当前库存达到最低线加冗余、补货结束且没有独立前台下载，再串行预热下一项的初始化段与开头两片。单项新增媒体捕获不超过 8 MiB，准备总时限 12 秒；当前重新补货、切换、离场和来源变化取消预热的消费者，已有主播放消费者继续使用同一请求。多码率按最低带宽变体预热；字节区间流与非 HLS 保留正常播放路径。预热和缩略预览不改变当前播放的吞吐／失败诊断，预热失败不显示为播放失败。已完成字节仍受共享 LRU 预算约束，准备结果按会话身份提交。
+兼容播放器的短剧媒体预热复用 `ts-cache/prefetch.ts` 的准入和 `transfer.ts` 的独占传输、清单缓存与分片 LRU，不创建另一套缓存或隐藏解码器。首页只准备一项；播放时等待当前库存达到最低线加冗余或覆盖全部剩余分片、补货结束且没有独立前台下载，再串行预热下一项的初始化段与开头两片。预热首个媒体分片仍在内存且同一 URL 从头起播时，按实际匹配到的初始变体启动，之后仍可自适应切换。单项新增媒体捕获不超过 8 MiB，准备总时限 12 秒；当前重新补货、切换、离场和来源变化取消预热的消费者，已有主播放消费者继续使用同一请求。多码率按最低带宽变体预热；字节区间流与非 HLS 保留正常播放路径。预热和缩略预览不改变当前播放的吞吐／失败诊断，预热失败不显示为播放失败。已完成字节仍受共享 LRU 预算约束，准备结果按会话身份提交。
 
-竖屏翻页由 `useShortDramaPaging` 管理。手机上下拖动时，实际队列的相邻条目封面随手势进入，甩动落位后才提交切换，未达切换阈值松手则两个区域一起回弹。新媒体就绪、加载失败、开始下一次手势或等待 15 秒时释放已落位的封面。桌面保留最多 720×1280 的临时 Canvas 和一份惯性动画用的控件快照；普通翻页按动效时长落位，主动静默刷新等待替换媒体首帧，等待 15 秒后释放快照并提示超时。两端共用单个活动播放器；无预备详情时先提交条目身份并载入，继续翻页可取消旧详情请求。手势监听绑定到稳定的短剧区域，缓冲中的媒体仍可翻页。页面动画及减少动态效果设置控制位移与落位动画，关闭后仍可切换或下拉刷新。手机全屏以整个短剧区域为宿主，入口位于进度条右侧，选集和设置保留在该区域中。
+竖屏翻页由 `useShortDramaPaging` 管理。手机上下拖动时，实际队列的相邻条目封面随手势进入，甩动落位后才提交切换，未达切换阈值松手则两个区域一起回弹。新媒体就绪、加载失败、开始下一次手势或等待 15 秒时释放已落位的封面。桌面滚轮、方向键和右栏按钮使用同一相邻封面与落位流程，动画期间只保留最后一次翻页意图。目标身份提交后可继续切换，无需等待解码。两端共用单个活动播放器；松手确认后在动画期间准备目标详情，未命中时保留已提交的播放器与历史身份，继续滑动可替换待选目标。首帧回调到达后揭开封面，不支持该回调或就绪后 450 毫秒仍未收到时回退到数据就绪。手势监听绑定到稳定的短剧区域，缓冲中的媒体仍可翻页。页面动画及减少动态效果设置控制位移与落位动画，关闭后仍可切换或下拉刷新。手机全屏以整个短剧区域为宿主，入口位于进度条右侧，选集和设置保留在该区域中。
 
-播放器恢复历史与媒体源准备并行，自动播放仍需等待历史定位决策和媒体就绪，避免先出声再跳转。既有 `playing` 首播统计保留；支持视频帧回调的宿主另记 `player_first_presented_frame`，表示 playing 后首次观察到的呈现帧，不冒充实际硬件首帧。短剧诊断记录详情准备是否命中、详情等待和临时画面捕获耗时，经共享有界队列提交元数据，不另开后台采样器。
+播放器恢复历史与媒体源准备并行，自动播放仍需等待历史定位决策和媒体就绪，避免先出声再跳转。既有 `playing` 首播统计保留；支持视频帧回调的宿主另记 `player_first_presented_frame`，表示 playing 后首次观察到的呈现帧，不冒充实际硬件首帧。短剧诊断记录详情准备是否命中、详情等待和目标帧呈现耗时，经共享有界队列提交元数据，不另开后台采样器。
 
 播放恢复沿用当前媒体所有者：`PlaybackCheckpoint` 显式携带时间、正常倍速、暂停、静音和元素音量，同一集重试或切线路时应用到新媒体装载，不依赖周期落盘的历史。播放身份包含来源、作品ID和真实集号，避免不同源的同号作品共用浏览器检查点；旧本地键不删除，SQLite历史仍作为已有进度的恢复来源。同源线路先确认唯一集号；跨源先读取候选详情，核对规范化作品名、唯一集号和集名（同名单集影片允许单集对应），再发布新详情。对应不明确、候选失败、换集或离场取消时保留当前播放，不自动跳第一集。已验证换源的 router.replace 保留播放器页面实例和现场接力，普通 push／返回仍按路由身份处理。提交前等待旧源历史保存，新媒体完成定位后的有效进度立即保存到新源；开头五秒仅在显式换源时允许写入，失败反馈并限频重试。旧源历史保留，继续观看选择最新保存的来源。分片边界不同仍按媒体时间定位；片头、广告或剪辑差异不能据秒数保证同一场景，换源后提示使用已有时间输入校准。
 
@@ -193,15 +238,15 @@ HLS worker 可同步转移进度回调和成功回调收到的 ArrayBuffer。loa
 
 短剧推荐控制复用同一会话和下一项预热：`recommendationPreferences.ts` 按来源与作品ID持久保存“不感兴趣”，最多300项；使用既有SQLite设置 `short_drama_recommendations_v1` 和串行写队列，运行时校验版本、字段和数量。写入成功才生效，失败可再次操作，原记录不删除。界面提供撤销最近一次屏蔽与恢复全部已屏蔽推荐，空候选时同样可恢复；显式剧场／单剧入口不受推荐排除影响。“追这部”进入已有单剧顺序队列，返回推荐恢复发现语义。最近观看只在本会话保留40项，实际进度事件后记入，优先选择没看过的候选；不足时允许近期内容，明确屏蔽与当前作品不放宽。过滤覆盖选剧、后续翻页及下一项预备，避免消费旧的已屏蔽准备结果。无其他候选时保留当前画面并给出说明；不无限翻远端页寻找内容。
 
-`VideoPlayer` 的 `presentation="portrait"` 共用 HLS、平台传输、缓存和续播，装配 `PortraitPlayerControls`；手机不挂载横屏控制条，桌面在观看区宿主装配同一播放器的精简控制条。竖屏固定从正常速度播放，长按临时加速并在释放／取消时恢复；不写入横屏倍速偏好。控件渐变背景不接收指针，只有实际按钮与进度条拦截触摸，避免透明留白吞掉长按与上下滑动。`useEpisodeHistory` 持续保存 SQLite 历史（位置和总时长）并反馈写入失败。媒体初始化、等待续播确认及跳转期间不覆盖进度；普通播放和短剧都读取详情“继续观看”传入的续播标记，显式恢复目标集的数据库位置。短剧页面处理暂停事件携带的强制保存标记，切集和退场同时保存位置和媒体总时长。手机退到后台时暂停当前播放，恢复前台只恢复同一个正在播放的会话；如果首帧在后台准备完成，回到前台后重新检查起播条件。手动暂停、音频输出断开及自动起播偏好仍约束恢复。没有总时长的旧记录不伪造百分比。标题是不可点击的纯文本；简介去除与剧名规范化相同的重复内容，缺失或重复时不占位，最多两行并提供展开／收起，在本页限高滚动阅读；展开文本和抽屉消费自己的键盘／滚轮输入，不触发换集，手机选集紧邻简介并使用原有选集抽屉，桌面选集统一在底栏提供。进度条参考 [Vant Slider](https://github.com/youzan/vant/blob/main/packages/vant/src/slider/README.zh-CN.md) 的滑块与拖动状态，时间显示参考 [Video.js](https://videojs.org/docs/framework/html/reference/components/time)，适配既有 range 控件，不引入新组件库。手机轨道左右内缩 18px，保留 44px 触摸区及下方留白，常驻当前时间／总时长；全屏图标缩为 16px，触摸区域仍为 44px。拖动时轨道从 3px 加粗到 8px，滑块从 8px 放大到 20px；复用 `useThumbnailScrubber` 与 `CczjMobileGestureOverlay` 显示目标帧小屏和时间，不用主视频画面冒充目标位置。预览解码器仅在拖动时创建，移动端闲置两秒释放；无法解码时显示既有不可用提示。按下和移动只更新预览，释放提交，取消不跳转；换媒体与卸载释放指针捕获。
+`VideoPlayer` 的 `presentation="portrait"` 共用 HLS、平台传输、缓存和续播，装配 `PortraitPlayerControls`；手机不挂载横屏控制条，桌面在观看区宿主装配同一播放器的精简控制条。竖屏固定从正常速度播放，长按临时加速并在释放／取消时恢复；不写入横屏倍速偏好。控件渐变背景不接收指针，只有实际按钮与进度条拦截触摸，避免透明留白吞掉长按与上下滑动。`useEpisodeHistory` 持续保存 SQLite 历史（位置和总时长）并反馈写入失败。媒体初始化、等待续播确认及跳转期间不覆盖进度；普通播放和短剧都读取详情“继续观看”传入的续播标记，显式恢复目标集的数据库位置。短剧页面处理暂停事件携带的强制保存标记，切集和退场同时保存位置和媒体总时长。手机退到后台时暂停当前播放，恢复前台只恢复同一个正在播放的会话；如果首帧在后台准备完成，回到前台后重新检查起播条件。手动暂停、音频输出断开及自动起播偏好仍约束恢复。没有总时长的旧记录不伪造百分比。手机与桌面点标题进入简介，剧名下方显示当前集、总集数与选集入口。有后续集时，「下一集」先切入当前剧再翻页。手机剧名同行提供收藏和推荐流追剧入口，清屏时隐藏作品信息和剧集操作。简介与选集共用面板，按 20 集分组，有分集标题时显示列表，仅有编号时显示网格。桌面简介去除与剧名规范化相同的重复内容，缺失或重复时不占位，最多两行并提供展开／收起，在本页限高滚动阅读；展开文本和抽屉消费自己的键盘／滚轮输入，不触发换集，手机从底部打开面板，桌面底栏和右栏都可选集。普通播放与两端短剧通过 useAutoNext 共用自动连播偏好，关闭后仍可手动换集。单剧末集提供返回推荐入口。进度条参考 [Vant Slider](https://github.com/youzan/vant/blob/main/packages/vant/src/slider/README.zh-CN.md) 的滑块与拖动状态，时间显示参考 [Video.js](https://videojs.org/docs/framework/html/reference/components/time)，适配既有 range 控件，不引入新组件库。手机轨道左右至少内缩 14px 并避开安全区，保留 44px 触摸区及下方留白，常驻当前时间／总时长；全屏图标缩为 16px，触摸区域仍为 44px。拖动时轨道从 3px 加粗到 8px，滑块从 8px 放大到 20px；复用 `useThumbnailScrubber` 与 `CczjMobileGestureOverlay` 显示目标帧小屏和时间，不用主视频画面冒充目标位置。预览解码器仅在拖动时创建，移动端闲置两秒释放；无法解码时显示既有不可用提示。按下和移动只更新预览，释放提交，取消不跳转；换媒体与卸载释放指针捕获。
 
-播放队列按入口区分：推荐流上下切换、滚轮／键盘及播放结束均切到不同短剧；点击剧场卡片、剧名或在抽屉选择任一集（含当前集）进入单剧队列，所有切换与自动连播只在本剧集数内进行，末集播放结束后停止并显示已播完。两端都提供返回剧场和返回推荐入口；手机通过画面上下滑动切换，选集提供可见的触摸入口，观看区不常驻上下集按钮。`getPlayerPath` 根据视频分类将短剧详情的播放入口送往 `/short-drama?source=…&vod=…&global_id=…&episode=…&line=…`；已由数据库确认分类的剧场卡片通过 `getShortDramaPath` 进入同一播放器，保留来源身份、集数索引及所选线路。直接进入时不请求推荐，也不改写全局当前来源。隐藏再进入保留本次选集，换具体剧目或返回推荐时取消旧请求。
+播放队列按入口区分：推荐流上下切换、滚轮／键盘及开启自动连播后的完播切到不同短剧。点击剧名只打开简介。点击剧场卡片、追这部、下一集或在抽屉选择任一集（含当前集）进入单剧队列，所有切换与自动连播只在本剧集数内进行，末集播放结束后停止并显示已播完。两端都提供返回剧场和返回推荐入口；手机通过画面上下滑动切换，剧集条始终区分选集和下一集，清屏后隐藏。`getPlayerPath` 根据视频分类将短剧详情的播放入口送往 `/short-drama?source=…&vod=…&global_id=…&episode=…&line=…`；已由数据库确认分类的剧场卡片通过 `getShortDramaPath` 进入同一播放器，保留来源身份、集数索引及所选线路。直接进入时不请求推荐，也不改写全局当前来源。隐藏再进入保留本次选集，换具体剧目或返回推荐时取消旧请求。
 
 短剧选剧列表、空态及加载失败状态沿用应用主题；已提交的实际播放场景让手机底栏与系统底部区域复用播放器深色板，切回剧场或离场恢复主题。已有播放内容时，`player/shortDrama/presentation.css` 仅为观看区和 Teleport 选集／简介抽屉提供局部中性色板，不修改全局主题变量、启动背景或用户偏好。`shortDramaScene` 只负责选剧／播放状态与导航布局。播放器抽屉将普通属性转发到遮罩根节点，使传入的局部色板在 Teleport 后仍然有效，其他抽屉保留原来的背景默认值。
 
-桌面视频保持 9:16 并优先铺满可用高度，两侧与控制区使用统一深色。进入观看页时，App 按路由撤下固定壁纸，标题栏和右侧、底部的窗口缩放预留区同步切换底色。换集和暂停继续使用同一底色，翻页的临时帧由原翻页控制器释放。桌面剧名与最多两行简介／当前集数收在观看区左下方，细进度条横贯桌面底部状态栏上沿；状态栏复用 `PlayerDesktopControls` 的精简模式，提供播放／暂停、时间与时间跳转、队列状态、唯一的桌面选集、画中画和全屏入口；播放时复用 `usePlayerChrome` 的三秒闲置隐藏，鼠标接近观看区底部恢复；悬停底栏、暂停、操作时间输入或展开场景面板时保留。标题简介独立保留位置，不随底栏隐藏而上下跳动。按最初的竖屏交互要求，不挂载清晰度、倍速及音量面板，视频高度预留状态栏空间，上下切换与收藏／简介沿右侧同一竖轴排列，按钮明确标注上一部／下一部或上一集／下一集，避免仅靠页头解释队列语义。底部时间轨道与状态栏连续排列，保留桌面鼠标命中区；精简控制条提供静音／取消静音按钮，不额外挂载音量或倍速面板。`VideoPlayer.portraitControlsHost` 允许把同一份竖屏底部控件 Teleport 到观看区，拖动状态和媒体控制仍归原播放器所有；长按提示、中央暂停入口仍在视频内部。全屏复用既有呈现控制器，通过可选的 `fullscreenRoot` 指向整个短剧观看页，使底栏与选集抽屉留在全屏内；画中画仍由原媒体实例及平台适配持有。桌面右侧提供收藏与简介入口；简介在同一观看页复用抽屉，抽屉内提供完整详情导航，收藏复用 `usePlaybackFavorites` 和收藏夹弹窗，显式使用播放来源身份。弹窗挂载到独立的观看页覆盖层宿主，避免 Teleport 到其自身父节点时破坏视图切换锚点。两端页头覆盖渐变保护层。桌面页头只保留当前推荐／追剧模式，当前集号及总集数放在左下信息区，避免相同状态在页头重复。桌面观看时页头与右栏降低不透明度，悬停或键盘聚焦恢复；与底栏显隐分开，暂停和抽屉打开时保持清晰。小字号元数据、工具栏与操作标签使用系统 UI 字体，作品标题保留应用字体。移动端保持底部信息和进度条在画面内，保留底栏，实际竖屏内容填充观看区，横屏内容仍完整显示。移动端时间常驻进度条下方，拖动时另外显示目标帧预览与时间，媒体就绪后暂停才显示中央继续播放入口。滚轮连续事件限制为一次切换，上下方向键／PageUp／PageDown 按当前队列切换；与普通播放器共用 `useDesktopPlaybackKeys` 的文档监听和作用域，空格／K 暂停，左右键跳转，F 全屏。弹层、表单和原生按钮键盘激活保留自己的输入行为，离场解绑。全屏宿主包含同一状态栏，不额外挂载另一套控件。桌面抽屉限制在观看区内，展开时视频、底部信息与进度条一起让位。
+桌面视频保持 9:16 并优先铺满可用高度，两侧与控制区使用统一深色。进入观看页时，App 按路由撤下固定壁纸，标题栏和右侧、底部的窗口缩放预留区同步切换底色。换集和暂停继续使用同一底色，翻页预览由翻页控制器释放。桌面剧名与最多两行简介／当前集数收在观看区左下方，细进度条横贯桌面底部状态栏上沿；状态栏复用 `PlayerDesktopControls` 的精简模式，提供播放／暂停、时间与时间跳转、队列状态、选集、画中画和全屏入口；播放时复用 `usePlayerChrome` 的三秒闲置隐藏，鼠标接近观看区底部恢复；悬停底栏、暂停、操作时间输入或展开场景面板时保留。标题简介独立保留位置，不随底栏隐藏而上下跳动。按最初的竖屏交互要求，不挂载清晰度、倍速及音量面板，视频高度预留状态栏空间，上下切换与收藏／简介沿右侧同一竖轴排列，按钮明确标注上一部／下一部或上一集／下一集，避免仅靠页头解释队列语义。底部时间轨道与状态栏连续排列，保留桌面鼠标命中区；精简控制条提供静音／取消静音按钮，不额外挂载音量或倍速面板。`VideoPlayer.portraitControlsHost` 允许把同一份竖屏底部控件 Teleport 到观看区，拖动状态和媒体控制仍归原播放器所有；长按提示、中央暂停入口仍在视频内部。全屏复用既有呈现控制器，通过可选的 `fullscreenRoot` 指向整个短剧观看页，使底栏与选集抽屉留在全屏内；画中画仍由原媒体实例及平台适配持有。桌面右侧提供收藏与简介入口；简介在同一观看页复用抽屉，抽屉内提供完整详情导航，收藏复用 `usePlaybackFavorites` 和收藏夹弹窗，显式使用播放来源身份。弹窗挂载到独立的观看页覆盖层宿主，避免 Teleport 到其自身父节点时破坏视图切换锚点。两端页头覆盖渐变保护层。桌面页头只保留当前推荐／追剧模式，当前集号及总集数放在左下信息区，避免相同状态在页头重复。桌面观看时页头与右栏降低不透明度，悬停或键盘聚焦恢复；与底栏显隐分开，暂停和抽屉打开时保持清晰。小字号元数据、工具栏与操作标签使用系统 UI 字体，作品标题保留应用字体。移动端保持底部信息和进度条在画面内，保留底栏，实际竖屏内容填充观看区，横屏内容仍完整显示。移动端时间常驻进度条下方，拖动时另外显示目标帧预览与时间，媒体就绪后暂停才显示中央继续播放入口。滚轮连续事件限制为一次切换，上下方向键／PageUp／PageDown 按当前队列切换；与普通播放器共用 `useDesktopPlaybackKeys` 的文档监听和作用域，空格／K 暂停，左右键跳转，F 全屏。弹层、表单和原生按钮键盘激活保留自己的输入行为，离场解绑。全屏宿主包含同一状态栏，不额外挂载另一套控件。桌面抽屉限制在观看区内，展开时视频、底部信息与进度条一起让位。
 
-设计参考：[抖音短剧入口](https://www.douyin.com/series)、[官方短剧播放器文档](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/industry-plugin/playlet-plugin/playlet/playlet-extension)。官方文档明确支持透明导航、播放进度续播和选集事件；其同剧集滑动语义属于小程序官方播放器，不能据此声称抖音所有推荐页都采用同一流程。本项目按用户确认的入口语义区分推荐流和单剧队列。公开历史截图仅用于信息层级参考，未作为当前抖音原生 App 的逐项实测结论。
+设计参考：[桌面方向键和自动播放入口](https://www.douyin.com/help?tab=account_information)、[抖音短剧入口](https://www.douyin.com/series)、[官方短剧播放器文档](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/industry-plugin/playlet-plugin/playlet/playlet-extension)。官方文档明确支持透明导航、播放进度续播和选集事件；其同剧集滑动语义属于小程序官方播放器，不能据此声称抖音所有推荐页都采用同一流程。本项目按用户确认的入口语义区分推荐流和单剧队列。公开历史截图仅用于信息层级参考，未作为当前抖音原生 App 的逐项实测结论。
 
 选集每 20 集分组，使用来源真实集数，支持正倒序和定位当前；分组用文字与下划线区分，集数网格通常五列、窄屏自动减少列数，当前集用主题色描边和小圆点标记，完整的有意义集名在网格上方补充展示。抽屉固定保留剧名、计数和分组，网格独立滚动；移动端初始高度为视口的 72%，可通过既有拖动手柄调整。自动定位只横向移动分组条，纵向滚动由集数网格承担，避免定位标签后再次遮住当前集。
 
@@ -304,7 +349,7 @@ import { Button } from '../components/ui'
 
 架构总图可以在根目录运行 `python scripts/build-architecture.py --validate` 重建到 `dist/audit/architecture/index.html`。结构扫描、人工功能链与画布模板保存在 `scripts/architecture`；生成器会拒绝未归入功能链的公开绑定。图示为同一可缩放／平移画布，并提供模块依赖、生命周期及数据归属视图。交互验证需要现有浏览器测试依赖和 Chrome；`--channel` 可选择已安装的浏览器通道。图上的覆盖数量表示结构清单，业务验证结论以整改台账为准。
 
-Go 版本以 `go.mod` 为准（当前 1.26），Node 以 `frontend/package.json` 的 engines 为准（推荐 24）。Go 与 JS 的 Wails 版本保持一致，当前均为 3.0.0，CLI 同步为 3.0.0；本机 Go 1.26.2 保持不变。
+Go 版本以 `go.mod` 为准（当前 1.26），Node 以 `frontend/package.json` 的 engines 为准（推荐 24）。Go 与 JS 的 Wails 版本保持一致，当前均为 3.2.0，CLI 同步为 3.2.0；本机 Go 1.26.2 保持不变。
 
 ### SQLite 与 Wails 服务边界
 
@@ -316,22 +361,22 @@ Wails 平台装配当前注册一个生命周期所有者，领域实现通过�
 
 ### 依赖升级候选与兼容边界
 
-2026-10-31 已将 Wails Go 模块、JS runtime 与 CLI 同步到 3.0.0，hls.js 固定为 1.7.4。`go.mod` 最低版本仍为 1.26.0，本机工具链仍为 Go 1.26.2；依赖解析仅将 Wails 必需的 x/image 提升到 0.45.0，其余候选保持原版本。本节区分当前实现与未实施候选；编译、类型与打包检查不能代替设备行为验收。
+Wails Go 模块、JS runtime 与 CLI 同步到 3.2.0，hls.js 固定为 1.7.4。Go 工具链最低版本为 1.26.0。编译、类型与打包检查不能代替设备行为验收。
 
 | 优先级 | 当前实际版本 → 候选 | 依据与联查范围 |
 | --- | --- | --- |
-| 保持 | Go 1.26.2 | `go.mod` 的 1.26.0 是最低要求，Wails 3.0.0 可由当前工具链编译。本轮不升级 Go；后续工具链维护独立安排。[Go 发布记录](https://go.dev/doc/devel/release) |
-| 已升级 | Wails Go／JS／CLI 3.0.0 | 官方明确建议 beta.30 及以下升级，另修复 Windows 菜单和 `applyDarkMode` 崩溃。同步 Go 模块、前端 runtime、CLI、生成绑定及 Android 构建副本，不能只改 `go.mod`。[官方发布说明](https://github.com/wailsapp/wails/releases/tag/v3.0.0) |
+| 保持 | Go 1.26.2 | `go.mod` 的 1.26.0 是最低要求，Wails 3.2.0 可由当前工具链编译。本轮不升级 Go；后续工具链维护独立安排。[Go 发布记录](https://go.dev/doc/devel/release) |
+| 已升级 | Wails Go／JS／CLI 3.2.0 | 同步前端锁文件和生成绑定，检查 Android 构建副本的补丁锚点，Windows 改用框架窗口图标支持。[官方发布说明](https://github.com/wailsapp/wails/releases/tag/v3.2.0) |
 | 已升级 | hls.js 1.7.4 | `package.json` 和锁文件均精确固定，替换原 canary；主模块与 worker 从同一包构建。共享缓存 loader 实现官方 `Loader<LoaderContext>`，配置和回调接受类型检查；主播放和缩略预览共用此契约及 worker 配置。缓存、预取、拖动、音轨、错误恢复及销毁仍需设备验证。[官方发布记录](https://github.com/video-dev/hls.js/releases)、[迁移说明](https://github.com/video-dev/hls.js/blob/v1.7.0/MIGRATING.md) |
 | 优先 | vue-i18n 9.14.5 → 11.4.16 | v9 已停止维护，官方审计命中 `vue-i18n/@intlify` 同一依赖链的 4 个包，不是 4 个独立漏洞。已有 `legacy:false`，仍需核对插值、复数、回退与语言切换。[维护状态](https://vue-i18n.intlify.dev/guide/maintenance)、[安全公告](https://github.com/intlify/vue-i18n/security/advisories/GHSA-83rm-6c8r-g728)、[v11 迁移](https://vue-i18n.intlify.dev/guide/migration/breaking11) |
 | 常规补丁 | Vue 3.5.42 → 3.5.44；Vite 8.3.4 → 8.3.5；PostCSS 8.5.30 → 8.5.32；vue-tsc 3.3.13 → 3.3.14 | 按工具链组合分批核对，不跟随 RC／alpha；保留现有 WebView 语法目标。[Vue 发布记录](https://github.com/vuejs/core/releases)、[npm 官方元数据](https://registry.npmjs.org/) |
-| 配套评估 | brotli 1.2.1 → 1.2.7；x/net 0.61.0 → 0.62.0；x/image 0.45.0 → 0.47.0 | Wails 必需的 x/image 0.45.0 已配套升级；更高版本和其他候选尚未实施，不把所有可更新版本都称作已命中的安全问题。[Go 官方代理](https://proxy.golang.org/)、[Wails 依赖说明](https://github.com/wailsapp/wails/releases/tag/v3.0.0) |
+| 配套评估 | brotli 1.2.1 → 1.2.7；x/net 0.61.0 → 0.62.0；x/image 0.45.0 → 0.47.0 | Wails 必需的 x/image 0.45.0 已配套升级；更高版本和其他候选尚未实施，不把所有可更新版本都称作已命中的安全问题。[Go 官方代理](https://proxy.golang.org/)、[Wails 依赖说明](https://github.com/wailsapp/wails/releases/tag/v3.2.0) |
 | 独立兼容工作 | SQLite 1.52.0 → 1.61.0；Pinia 3.0.4 → 4.1.0；Router 4.6.4 → 5.4.0；TypeScript 5.9.3 → 7.0.2 | 有新版本不代表立即切换。SQLite 与 libc 配套，联查原地迁移、备份、取消和 Android；状态库／路由／类型工具按真实收益评估，不为减包盲目换大版本。[SQLite 文档](https://pkg.go.dev/modernc.org/sqlite)、[Pinia 4](https://github.com/vuejs/pinia/releases/tag/v4.0.0)、[Router 5](https://github.com/vuejs/router/releases/tag/v5.0.0) |
 | 保持 | markdown-it 15.0.3、plugin-vue 6.0.10、Vitest 5.0.5、sqlx 1.4.0、cascadia 1.3.5、x/sys 0.49.0、x/text 0.43.0、go-pinyin 0.21.0 | 核对时已为相应模块／主版本路径的 latest；没有凭版本号更换的必要。`@types/node` 配合实际 Node 24，不机械追 Node 26 类型。 |
 
 Android 的 `security-crypto:1.1.0-alpha06` 在 `WailsBridge.securePrefs()` 确实使用，可评估稳定 1.1.0；其 API 已弃用，长期迁移平台 Keystore 时必须保留 `wails_secure` 旧密文兼容，不能直接删库或换 Key。[官方 Security 说明](https://developer.android.com/jetpack/androidx/releases/security)。Webkit 1.9.0 → 1.18.0、AppCompat 1.6.1 → 1.8.0 可排期核对 minSdk／compileSdk／AGP 和真实宿主能力；Webkit 兼容库升级不会替用户升级系统 WebView 内核。Biometric 1.1.0 仍是稳定版本，不追 1.4 alpha。[Webkit](https://developer.android.com/jetpack/androidx/releases/webkit)、[AppCompat](https://developer.android.com/jetpack/androidx/releases/appcompat)、[Biometric](https://developer.android.com/jetpack/androidx/releases/biometric)。Material 依赖是否必要还需查 Gradle 传递关系和资源引用，不能仅凭没有直接 import 就删除。
 
-Wails 3.0.0 的移动端仍属实验性支持；官方披露 Android bridge 的 frame 可见范围及其他 iframe 限制，升级不能替代不可信内容隔离。本项目未检出 iframe 模板，Markdown 使用 `html:false`，但这不是完整漏洞可利用性证明。`prepare-android-runtime.mjs` 在与 Android 编译相同的 `GOWORK=off` 下解析模块，并核对 CLI、前端声明／锁文件／已安装 runtime 的精确版本，再严格匹配结构化错误、取消交接和退出清理补丁。3.0.0 当前源码仍需要这些补丁，副本身份包含 SDK 版本、模块清单与修补后源码。证据、上游关联、移除条件及复现缺口集中维护在 [Android 框架兼容](android.md#wails-300-桥接补丁)。现有更新器、设备控制、文件选择与分享继续由所属模块管理。
+Wails 3.2.0 的移动端仍属实验性支持；官方披露 Android bridge 的 frame 可见范围及其他 iframe 限制，升级不能替代不可信内容隔离。本项目未检出 iframe 模板，Markdown 使用 `html:false`，但这不是完整漏洞可利用性证明。`prepare-android-runtime.mjs` 在与 Android 编译相同的 `GOWORK=off` 下解析模块，并核对 CLI、前端声明／锁文件／已安装 runtime 的精确版本，再严格匹配结构化错误、取消交接和退出清理补丁。3.2.0 当前源码仍需要这些补丁，副本身份包含 SDK 版本、模块清单与修补后源码。证据、上游关联、移除条件及复现缺口集中维护在 [Android 框架兼容](android.md#wails-320-桥接补丁)。现有更新器、设备控制、文件选择与分享继续由所属模块管理。
 
 npm 官方审计原始结果、官方版本查询和临时符号分析保存在 `.cache`。本机 npm 镜像没有 audit 接口，调查使用单次 `--registry=https://registry.npmjs.org`，没有修改全局配置。未安装或执行 Go 全调用漏洞扫描，不能将上述清单称为完整安全审计。
 

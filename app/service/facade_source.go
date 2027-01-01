@@ -2,6 +2,7 @@ package service
 
 import (
 	"cczjVideo/app/applog"
+	"cczjVideo/app/collect"
 	sourceservice "cczjVideo/app/source"
 
 	"cczjVideo/app/model"
@@ -58,4 +59,16 @@ func (a *App) UpdateSource(ctx context.Context, s *model.Source) error {
 func (a *App) DeleteSource(ctx context.Context, key string) error {
 	_, err := runRequest(a, ctx, "source.DeleteSource", func(ctx context.Context) (bool, error) { return true, a.sources.Delete(ctx, key) })
 	return err
+}
+
+func (a *App) PreviewVideoRule(ctx context.Context, base, raw, name, input, sample string, online bool) (*collect.RulePreview, error) {
+	return runRequest(a, ctx, "source.PreviewVideoRule", func(ctx context.Context) (*collect.RulePreview, error) {
+		return collect.PreviewRules(ctx, base, raw, name, input, sample, online)
+	})
+}
+
+func (a *App) ExportVideoRule(ctx context.Context, base, raw string) (string, error) {
+	return runRequest(a, ctx, "source.ExportVideoRule", func(ctx context.Context) (string, error) {
+		return a.sources.ExportRule(ctx, a.getDataDir(), base, raw)
+	})
 }

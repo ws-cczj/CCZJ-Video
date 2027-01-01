@@ -14,6 +14,10 @@ export interface EventOptions<T>{accept?:(value:T)=>boolean;decode?:(value:unkno
 // Native event names belong to the runtime adapter, alongside subscriptions.
 export function nativeWindowEvents() { return Events.Types.Common }
 
+export function setDesktopFestivalIcon(enabled:boolean) {
+  return Events.Emit('appearance:spring',enabled)
+}
+
 export interface BackendEventPayloads {
   'update:download:progress': { downloaded?: number; total?: number; speed_bps?: number }
   // Go 侧 VideoDownloadStatus 只按 JSON tag 出字段，全是 snake_case，没有第二套写法。

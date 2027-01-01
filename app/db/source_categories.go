@@ -23,7 +23,7 @@ func SetManualShortDramaTypesContext(ctx context.Context, sourceKey string, ids 
 		return err
 	}
 	var existing []string
-	if err = tx.SelectContext(ctx, &existing, `SELECT source_type_id FROM source_types WHERE source_key=?`, sourceKey); err != nil {
+	if err = tx.SelectContext(ctx, &existing, `SELECT source_type_id FROM source_types WHERE source_key=? AND `+sourceTypeVisibilityClause("source_types", privacy.unlocked.Load()), sourceKey); err != nil {
 		return err
 	}
 	known := map[string]bool{}
@@ -35,7 +35,7 @@ func SetManualShortDramaTypesContext(ctx context.Context, sourceKey string, ids 
 			return sql.ErrNoRows
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE source_types SET manual_short_drama=0 WHERE source_key=?`, sourceKey); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE source_types SET manual_short_drama=0 WHERE source_key=? AND `+sourceTypeVisibilityClause("source_types", privacy.unlocked.Load()), sourceKey); err != nil {
 		return err
 	}
 	for _, id := range ids {
@@ -64,6 +64,9 @@ func MergeSourceCategoriesContext(ctx context.Context, sourceKey string, rows []
 		if strings.TrimSpace(row.SourceTypeID) == "" || strings.TrimSpace(row.TypeName) == "" {
 			continue
 		}
+		if err := ensureCategoryDefault(ctx, tx, row.TypeName); err != nil {
+			return err
+		}
 		parent := row.ParentTypeID
 		if parent == "0" {
 			parent = ""
@@ -91,7 +94,7 @@ func GetShortDramaSourceTypesContext(ctx context.Context, sourceKey string, incl
 	SELECT st.source_type_id FROM source_types st JOIN related r ON st.parent_type_id=r.type_id WHERE st.source_key=? AND st.parent_type_id<>'' AND st.parent_type_id<>'0' AND st.source_type_id<>''
 	)
 	SELECT source_type_id,parent_type_id,manual_short_drama,COALESCE(global_type_id,0) global_type_id,type_name FROM source_types
-	WHERE source_key=? AND source_type_id IN (SELECT type_id FROM related) ORDER BY source_type_id LIMIT 2049`, sourceKey, sourceKey, sourceKey)
+	WHERE source_key=? AND source_type_id IN (SELECT type_id FROM related) AND `+sourceTypeVisibilityClause("source_types", privacy.unlocked.Load())+` ORDER BY source_type_id LIMIT 2049`, sourceKey, sourceKey, sourceKey)
 	if err == nil && len(rows) > MaxSourceCategories {
 		return nil, fmt.Errorf("short drama category limit exceeded")
 	}

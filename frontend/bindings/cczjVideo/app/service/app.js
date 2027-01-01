@@ -22,6 +22,9 @@ import * as backup$0 from "../backup/models.js";
 import * as cast$0 from "../cast/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as collect$0 from "../collect/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as collection$0 from "../collection/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -174,6 +177,15 @@ export function BackupRestoreArchive(name) {
     return $Call.ByID(569124745, name).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType2($result);
     }));
+}
+
+/**
+ * Browser detail snapshots may outlive both the session and the source policy.
+ * @param {$models.CachedVideoAccess} req
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function CanReadCachedVideo(req) {
+    return $Call.ByID(128420820, req);
 }
 
 /**
@@ -613,6 +625,15 @@ export function ExportSource(sourceKey) {
 }
 
 /**
+ * @param {string} base
+ * @param {string} raw
+ * @returns {$CancellablePromise<string>}
+ */
+export function ExportVideoRule(base, raw) {
+    return $Call.ByID(1599089130, base, raw);
+}
+
+/**
  * FileExists 检查文件是否存在（用于前端检查已下载的更新包）
  * @param {string} path
  * @returns {$CancellablePromise<boolean>}
@@ -825,6 +846,15 @@ export function GetHistoryPosition(req) {
 }
 
 /**
+ * @returns {$CancellablePromise<string[]>}
+ */
+export function GetHistoryTitles() {
+    return $Call.ByID(1568924408).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType72($result);
+    }));
+}
+
+/**
  * GetIgnoredVersion 返回被忽略的版本号
  * @returns {$CancellablePromise<string>}
  */
@@ -839,7 +869,7 @@ export function GetIgnoredVersion() {
  */
 export function GetLastInstallReport() {
     return $Call.ByID(1213851906).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType72($result);
+        return $$createType73($result);
     }));
 }
 
@@ -875,7 +905,7 @@ export function GetLogDir() {
  */
 export function GetLogFiles() {
     return $Call.ByID(178353920).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType74($result);
+        return $$createType75($result);
     }));
 }
 
@@ -901,7 +931,7 @@ export function GetLogLevel() {
  */
 export function GetLogList() {
     return $Call.ByID(2452539313).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType75($result);
+        return $$createType72($result);
     }));
 }
 
@@ -1016,6 +1046,16 @@ export function GetShortDramaCategories(sourceKey) {
 }
 
 /**
+ * @param {string} sourceKey
+ * @returns {$CancellablePromise<(media$0.HistoryItemWithVideo | null)[]>}
+ */
+export function GetShortDramaHistory(sourceKey) {
+    return $Call.ByID(2417262932, sourceKey).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType82($result);
+    }));
+}
+
+/**
  * @param {media$0.ShortDramaPageReq} req
  * @returns {$CancellablePromise<media$0.ShortDramaPage | null>}
  */
@@ -1109,13 +1149,22 @@ export function GetVideoList(req) {
 }
 
 /**
+ * @returns {$CancellablePromise<db$0.VideoPrivacyState>}
+ */
+export function GetVideoPrivacy() {
+    return $Call.ByID(3752564632).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType108($result);
+    }));
+}
+
+/**
  * GetWatchedEpisodes 返回指定视频已观看的所有集数
  * @param {$models.FavReq} req
  * @returns {$CancellablePromise<number[]>}
  */
 export function GetWatchedEpisodes(req) {
     return $Call.ByID(1791408515, req).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType108($result);
+        return $$createType109($result);
     }));
 }
 
@@ -1126,7 +1175,7 @@ export function GetWatchedEpisodes(req) {
  */
 export function GetYearsAndAreas(sourceKey) {
     return $Call.ByID(3741290708, sourceKey).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType110($result);
+        return $$createType111($result);
     }));
 }
 
@@ -1188,7 +1237,7 @@ export function ImportSourceVideos(sourceKey, videos) {
  */
 export function InstallPlugin(path) {
     return $Call.ByID(3261460977, path).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType112($result);
+        return $$createType113($result);
     }));
 }
 
@@ -1198,7 +1247,7 @@ export function InstallPlugin(path) {
  */
 export function InstallResource(id) {
     return $Call.ByID(3473188750, id).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType113($result);
+        return $$createType114($result);
     }));
 }
 
@@ -1216,7 +1265,7 @@ export function InstallUpdate(filePath) {
  */
 export function InstalledResources() {
     return $Call.ByID(4134114288).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType114($result);
+        return $$createType115($result);
     }));
 }
 
@@ -1254,7 +1303,7 @@ export function LegacyDataMerge() {
  */
 export function LegacyDataNotice() {
     return $Call.ByID(1227919308).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType115($result);
+        return $$createType116($result);
     }));
 }
 
@@ -1270,7 +1319,7 @@ export function LegacyDataNotice() {
  */
 export function LibraryAddSource(kind, name, apiURL, document) {
     return $Call.ByID(3952384756, kind, name, apiURL, document).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType117($result);
+        return $$createType118($result);
     }));
 }
 
@@ -1280,7 +1329,7 @@ export function LibraryAddSource(kind, name, apiURL, document) {
  */
 export function LibraryCatalogPage(query) {
     return $Call.ByID(2805597442, query).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType119($result);
+        return $$createType120($result);
     }));
 }
 
@@ -1290,7 +1339,7 @@ export function LibraryCatalogPage(query) {
  */
 export function LibraryChapterPages(chapterID) {
     return $Call.ByID(2534040201, chapterID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType121($result);
+        return $$createType122($result);
     }));
 }
 
@@ -1302,7 +1351,7 @@ export function LibraryChapterPages(chapterID) {
  */
 export function LibraryChapterText(chapterID) {
     return $Call.ByID(1872750780, chapterID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType123($result);
+        return $$createType124($result);
     }));
 }
 
@@ -1314,7 +1363,7 @@ export function LibraryChapterText(chapterID) {
  */
 export function LibraryCheckSourceCandidate(previewID, id, keyword) {
     return $Call.ByID(760707968, previewID, id, keyword).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType125($result);
+        return $$createType126($result);
     }));
 }
 
@@ -1325,7 +1374,7 @@ export function LibraryCheckSourceCandidate(previewID, id, keyword) {
  */
 export function LibraryComicContext(location) {
     return $Call.ByID(3924812262, location).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType127($result);
+        return $$createType128($result);
     }));
 }
 
@@ -1344,7 +1393,7 @@ export function LibraryDeleteSource(sourceKey) {
  */
 export function LibraryImportSources(previewID, ids) {
     return $Call.ByID(1538793243, previewID, ids).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType130($result);
+        return $$createType131($result);
     }));
 }
 
@@ -1356,7 +1405,7 @@ export function LibraryImportSources(previewID, ids) {
  */
 export function LibraryItem(itemID, refresh) {
     return $Call.ByID(788125673, itemID, refresh).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType132($result);
+        return $$createType133($result);
     }));
 }
 
@@ -1370,7 +1419,7 @@ export function LibraryItem(itemID, refresh) {
  */
 export function LibraryItems(kind, includeRetired) {
     return $Call.ByID(2370725742, kind, includeRetired).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType135($result);
+        return $$createType136($result);
     }));
 }
 
@@ -1381,7 +1430,7 @@ export function LibraryItems(kind, includeRetired) {
  */
 export function LibraryNovelContext(location) {
     return $Call.ByID(3778927223, location).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType137($result);
+        return $$createType138($result);
     }));
 }
 
@@ -1393,7 +1442,7 @@ export function LibraryNovelContext(location) {
  */
 export function LibraryPreviewSources(kind, input, origin) {
     return $Call.ByID(3448062992, kind, input, origin).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType139($result);
+        return $$createType140($result);
     }));
 }
 
@@ -1403,7 +1452,7 @@ export function LibraryPreviewSources(kind, input, origin) {
  */
 export function LibraryRefreshChapterPages(chapterID) {
     return $Call.ByID(1644980834, chapterID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType121($result);
+        return $$createType122($result);
     }));
 }
 
@@ -1415,7 +1464,7 @@ export function LibraryRefreshChapterPages(chapterID) {
  */
 export function LibraryRefreshChapterText(chapterID) {
     return $Call.ByID(4194743613, chapterID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType123($result);
+        return $$createType124($result);
     }));
 }
 
@@ -1425,7 +1474,7 @@ export function LibraryRefreshChapterText(chapterID) {
  */
 export function LibraryRefreshComicContext(location) {
     return $Call.ByID(1057846905, location).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType127($result);
+        return $$createType128($result);
     }));
 }
 
@@ -1435,7 +1484,7 @@ export function LibraryRefreshComicContext(location) {
  */
 export function LibraryRefreshNovelContext(location) {
     return $Call.ByID(341259896, location).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType137($result);
+        return $$createType138($result);
     }));
 }
 
@@ -1446,7 +1495,7 @@ export function LibraryRefreshNovelContext(location) {
  */
 export function LibraryRefreshReadingToc(itemID, chapterID) {
     return $Call.ByID(3040636275, itemID, chapterID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType132($result);
+        return $$createType133($result);
     }));
 }
 
@@ -1457,7 +1506,7 @@ export function LibraryRefreshReadingToc(itemID, chapterID) {
  */
 export function LibraryRefreshToc(itemID) {
     return $Call.ByID(620818849, itemID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType132($result);
+        return $$createType133($result);
     }));
 }
 
@@ -1474,7 +1523,7 @@ export function LibraryRefreshToc(itemID) {
  */
 export function LibraryResolveRef(kind, sourceKey, remoteID) {
     return $Call.ByID(13463611, kind, sourceKey, remoteID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType134($result);
+        return $$createType135($result);
     }));
 }
 
@@ -1484,7 +1533,7 @@ export function LibraryResolveRef(kind, sourceKey, remoteID) {
  */
 export function LibraryResolveRefs(refs) {
     return $Call.ByID(2338832728, refs).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType135($result);
+        return $$createType136($result);
     }));
 }
 
@@ -1545,7 +1594,7 @@ export function LibrarySetSourceEnabled(sourceKey, enabled) {
  */
 export function LibrarySources(kind) {
     return $Call.ByID(3405475444, kind).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType140($result);
+        return $$createType141($result);
     }));
 }
 
@@ -1559,7 +1608,7 @@ export function LibrarySources(kind) {
  */
 export function LibraryTestSource(sourceKey) {
     return $Call.ByID(1295220463, sourceKey).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType142($result);
+        return $$createType143($result);
     }));
 }
 
@@ -1579,7 +1628,7 @@ export function LibraryUpdateSource(sourceKey, name, apiURL, document) {
  */
 export function ListDownloads() {
     return $Call.ByID(1588133360).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType143($result);
+        return $$createType144($result);
     }));
 }
 
@@ -1592,7 +1641,7 @@ export function ListDownloads() {
  */
 export function ListIdentityMergeCandidates(limit) {
     return $Call.ByID(3979086165, limit).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType145($result);
+        return $$createType146($result);
     }));
 }
 
@@ -1602,7 +1651,7 @@ export function ListIdentityMergeCandidates(limit) {
  */
 export function ListPlugins() {
     return $Call.ByID(391646733).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType146($result);
+        return $$createType147($result);
     }));
 }
 
@@ -1613,7 +1662,7 @@ export function ListPlugins() {
  */
 export function MergeGlobalVideoIdentities(req) {
     return $Call.ByID(1126943779, req).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType148($result);
+        return $$createType149($result);
     }));
 }
 
@@ -1624,7 +1673,7 @@ export function MergeGlobalVideoIdentities(req) {
  */
 export function NovelBookSources(itemID, refresh) {
     return $Call.ByID(1536682028, itemID, refresh).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType150($result);
+        return $$createType151($result);
     }));
 }
 
@@ -1647,7 +1696,7 @@ export function NovelBrowseChannels() {
  */
 export function NovelBrowsePage(channel, cursor, refresh) {
     return $Call.ByID(3527857942, channel, cursor, refresh).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType152($result);
+        return $$createType153($result);
     }));
 }
 
@@ -1672,7 +1721,7 @@ export function NovelChapterMatch(itemID, chapterID, targetItemID) {
  */
 export function NovelPrepareSourceSwitch(itemID, chapterID, targetItemID, targetChapterID) {
     return $Call.ByID(2853593431, itemID, chapterID, targetItemID, targetChapterID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType154($result);
+        return $$createType155($result);
     }));
 }
 
@@ -1748,7 +1797,7 @@ export function PauseDownload(taskID) {
  */
 export function PlayCastVideo(id, url, title) {
     return $Call.ByID(1927773973, id, url, title).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType155($result);
+        return $$createType156($result);
     }));
 }
 
@@ -1763,7 +1812,22 @@ export function PlayCastVideo(id, url, title) {
  */
 export function PlayCastVideoWithOptions(id, url, title, options) {
     return $Call.ByID(999545345, id, url, title, options).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType155($result);
+        return $$createType156($result);
+    }));
+}
+
+/**
+ * @param {string} base
+ * @param {string} raw
+ * @param {string} name
+ * @param {string} input
+ * @param {string} sample
+ * @param {boolean} online
+ * @returns {$CancellablePromise<collect$0.RulePreview | null>}
+ */
+export function PreviewVideoRule(base, raw, name, input, sample, online) {
+    return $Call.ByID(146335862, base, raw, name, input, sample, online).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType158($result);
     }));
 }
 
@@ -1774,7 +1838,7 @@ export function PlayCastVideoWithOptions(id, url, title, options) {
  */
 export function ProbePlayLines(req) {
     return $Call.ByID(1924265112, req).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType158($result);
+        return $$createType161($result);
     }));
 }
 
@@ -1785,7 +1849,7 @@ export function ProbePlayLines(req) {
  */
 export function ProbeSource(sourceKey) {
     return $Call.ByID(3656666958, sourceKey).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType160($result);
+        return $$createType163($result);
     }));
 }
 
@@ -1801,7 +1865,7 @@ export function ProbeSource(sourceKey) {
  */
 export function ProbeSources() {
     return $Call.ByID(1486404871).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType161($result);
+        return $$createType164($result);
     }));
 }
 
@@ -1842,7 +1906,7 @@ export function QuitApp() {
  */
 export function ReadLogPage(req) {
     return $Call.ByID(951167816, req).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType163($result);
+        return $$createType166($result);
     }));
 }
 
@@ -1898,7 +1962,7 @@ export function ReadingStateApply(kind, changesJSON) {
  */
 export function ReadingStateLoad(kind, legacyJSON) {
     return $Call.ByID(2857846006, kind, legacyJSON).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType165($result);
+        return $$createType168($result);
     }));
 }
 
@@ -1941,7 +2005,7 @@ export function RemoveResource(id) {
  */
 export function RescanPlugins() {
     return $Call.ByID(1136531585).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType146($result);
+        return $$createType147($result);
     }));
 }
 
@@ -2039,7 +2103,7 @@ export function ScheduleInstallOnExit(filePath, version) {
  */
 export function SchemaNotice() {
     return $Call.ByID(1184465708).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType166($result);
+        return $$createType169($result);
     }));
 }
 
@@ -2055,7 +2119,7 @@ export function SchemaNotice() {
  */
 export function SearchSource(sourceKey, keyword, page, pageSize) {
     return $Call.ByID(3664031674, sourceKey, keyword, page, pageSize).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType168($result);
+        return $$createType171($result);
     }));
 }
 
@@ -2071,7 +2135,7 @@ export function SearchSource(sourceKey, keyword, page, pageSize) {
  */
 export function SearchSourceCatalog(sourceKey, keyword, excluded, offset, limit) {
     return $Call.ByID(496746169, sourceKey, keyword, excluded, offset, limit).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType168($result);
+        return $$createType171($result);
     }));
 }
 
@@ -2087,7 +2151,7 @@ export function SearchSourceCatalog(sourceKey, keyword, excluded, offset, limit)
  */
 export function SearchSourceRequest(sourceKey, keyword, page, pageSize, requestID) {
     return $Call.ByID(600422519, sourceKey, keyword, page, pageSize, requestID).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType168($result);
+        return $$createType171($result);
     }));
 }
 
@@ -2127,7 +2191,7 @@ export function SetCloseBehavior(minimize) {
  */
 export function SetCollectSchedule(cfg) {
     return $Call.ByID(2657596784, cfg).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType169($result);
+        return $$createType172($result);
     }));
 }
 
@@ -2244,7 +2308,7 @@ export function SetTitleBarTheme(theme) {
  */
 export function SourceProbeTimeline() {
     return $Call.ByID(2708450711).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType171($result);
+        return $$createType174($result);
     }));
 }
 
@@ -2255,7 +2319,7 @@ export function SourceProbeTimeline() {
  */
 export function SpeedTestPlayLines(req) {
     return $Call.ByID(3808625327, req).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType173($result);
+        return $$createType176($result);
     }));
 }
 
@@ -2341,7 +2405,7 @@ export function StopLogStream() {
  */
 export function SubmitDiagnosticsEvents(payload) {
     return $Call.ByID(572159628, payload).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType174($result);
+        return $$createType177($result);
     }));
 }
 
@@ -2381,6 +2445,16 @@ export function UpdateSource(s) {
 }
 
 /**
+ * @param {$models.VideoPrivacyRequest} req
+ * @returns {$CancellablePromise<db$0.VideoPrivacyState>}
+ */
+export function UpdateVideoPrivacy(req) {
+    return $Call.ByID(3789206063, req).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType108($result);
+    }));
+}
+
+/**
  * WindowGetResizable 返回窗口是否可调整大小
  * @returns {$CancellablePromise<boolean>}
  */
@@ -2394,7 +2468,7 @@ export function WindowGetResizable() {
  */
 export function WindowGetSize() {
     return $Call.ByID(4147060312).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType176($result);
+        return $$createType179($result);
     }));
 }
 
@@ -2534,10 +2608,10 @@ const $$createType68 = $Create.Array($$createType67);
 const $$createType69 = db$0.GlobalTypeRow.createFrom;
 const $$createType70 = $Create.Nullable($$createType69);
 const $$createType71 = $Create.Array($$createType70);
-const $$createType72 = update$0.InstallReport.createFrom;
-const $$createType73 = $models.LogFileInfo.createFrom;
-const $$createType74 = $Create.Array($$createType73);
-const $$createType75 = $Create.Array($Create.Any);
+const $$createType72 = $Create.Array($Create.Any);
+const $$createType73 = update$0.InstallReport.createFrom;
+const $$createType74 = $models.LogFileInfo.createFrom;
+const $$createType75 = $Create.Array($$createType74);
 const $$createType76 = applog$0.Record.createFrom;
 const $$createType77 = $Create.Array($$createType76);
 const $$createType78 = $models.LogStats.createFrom;
@@ -2570,72 +2644,75 @@ const $$createType104 = media$0.VideoDetailResp.createFrom;
 const $$createType105 = $Create.Nullable($$createType104);
 const $$createType106 = media$0.VideoListResp.createFrom;
 const $$createType107 = $Create.Nullable($$createType106);
-const $$createType108 = $Create.Array($Create.Any);
-const $$createType109 = media$0.YearsResp.createFrom;
-const $$createType110 = $Create.Nullable($$createType109);
-const $$createType111 = plugin$0.Info.createFrom;
-const $$createType112 = $Create.Nullable($$createType111);
-const $$createType113 = installedresources$0.Entry.createFrom;
-const $$createType114 = installedresources$0.Catalog.createFrom;
-const $$createType115 = $models.LegacyNotice.createFrom;
-const $$createType116 = library$0.SourceInfo.createFrom;
-const $$createType117 = $Create.Nullable($$createType116);
-const $$createType118 = library$0.CatalogPage.createFrom;
-const $$createType119 = $Create.Nullable($$createType118);
-const $$createType120 = library$0.ChapterPages.createFrom;
-const $$createType121 = $Create.Nullable($$createType120);
-const $$createType122 = library$0.ChapterText.createFrom;
-const $$createType123 = $Create.Nullable($$createType122);
-const $$createType124 = library$0.SourceCandidate.createFrom;
-const $$createType125 = $Create.Nullable($$createType124);
-const $$createType126 = library$0.ReadingContext.createFrom;
-const $$createType127 = $Create.Nullable($$createType126);
-const $$createType128 = library$0.SourceImportResult.createFrom;
-const $$createType129 = $Create.Nullable($$createType128);
-const $$createType130 = $Create.Array($$createType129);
-const $$createType131 = library$0.ItemDetail.createFrom;
-const $$createType132 = $Create.Nullable($$createType131);
-const $$createType133 = library$0.Item.createFrom;
-const $$createType134 = $Create.Nullable($$createType133);
-const $$createType135 = $Create.Array($$createType134);
-const $$createType136 = library$0.NovelReadingContext.createFrom;
-const $$createType137 = $Create.Nullable($$createType136);
-const $$createType138 = library$0.SourcePreview.createFrom;
-const $$createType139 = $Create.Nullable($$createType138);
-const $$createType140 = $Create.Array($$createType117);
-const $$createType141 = library$0.TestOutcome.createFrom;
-const $$createType142 = $Create.Nullable($$createType141);
-const $$createType143 = $Create.Array($$createType65);
-const $$createType144 = media$0.MergeCandidatesResp.createFrom;
-const $$createType145 = $Create.Nullable($$createType144);
-const $$createType146 = $Create.Array($$createType111);
-const $$createType147 = media$0.MergeIdentitiesResp.createFrom;
-const $$createType148 = $Create.Nullable($$createType147);
-const $$createType149 = library$0.NovelBookSourceCache.createFrom;
-const $$createType150 = $Create.Nullable($$createType149);
-const $$createType151 = library$0.NovelBrowsePage.createFrom;
-const $$createType152 = $Create.Nullable($$createType151);
-const $$createType153 = library$0.PreparedNovelSwitch.createFrom;
-const $$createType154 = $Create.Nullable($$createType153);
-const $$createType155 = $models.CastReceipt.createFrom;
-const $$createType156 = media$0.PlayLineQualityItem.createFrom;
-const $$createType157 = $Create.Nullable($$createType156);
-const $$createType158 = $Create.Array($$createType157);
-const $$createType159 = $models.SourceProbe.createFrom;
+const $$createType108 = db$0.VideoPrivacyState.createFrom;
+const $$createType109 = $Create.Array($Create.Any);
+const $$createType110 = media$0.YearsResp.createFrom;
+const $$createType111 = $Create.Nullable($$createType110);
+const $$createType112 = plugin$0.Info.createFrom;
+const $$createType113 = $Create.Nullable($$createType112);
+const $$createType114 = installedresources$0.Entry.createFrom;
+const $$createType115 = installedresources$0.Catalog.createFrom;
+const $$createType116 = $models.LegacyNotice.createFrom;
+const $$createType117 = library$0.SourceInfo.createFrom;
+const $$createType118 = $Create.Nullable($$createType117);
+const $$createType119 = library$0.CatalogPage.createFrom;
+const $$createType120 = $Create.Nullable($$createType119);
+const $$createType121 = library$0.ChapterPages.createFrom;
+const $$createType122 = $Create.Nullable($$createType121);
+const $$createType123 = library$0.ChapterText.createFrom;
+const $$createType124 = $Create.Nullable($$createType123);
+const $$createType125 = library$0.SourceCandidate.createFrom;
+const $$createType126 = $Create.Nullable($$createType125);
+const $$createType127 = library$0.ReadingContext.createFrom;
+const $$createType128 = $Create.Nullable($$createType127);
+const $$createType129 = library$0.SourceImportResult.createFrom;
+const $$createType130 = $Create.Nullable($$createType129);
+const $$createType131 = $Create.Array($$createType130);
+const $$createType132 = library$0.ItemDetail.createFrom;
+const $$createType133 = $Create.Nullable($$createType132);
+const $$createType134 = library$0.Item.createFrom;
+const $$createType135 = $Create.Nullable($$createType134);
+const $$createType136 = $Create.Array($$createType135);
+const $$createType137 = library$0.NovelReadingContext.createFrom;
+const $$createType138 = $Create.Nullable($$createType137);
+const $$createType139 = library$0.SourcePreview.createFrom;
+const $$createType140 = $Create.Nullable($$createType139);
+const $$createType141 = $Create.Array($$createType118);
+const $$createType142 = library$0.TestOutcome.createFrom;
+const $$createType143 = $Create.Nullable($$createType142);
+const $$createType144 = $Create.Array($$createType65);
+const $$createType145 = media$0.MergeCandidatesResp.createFrom;
+const $$createType146 = $Create.Nullable($$createType145);
+const $$createType147 = $Create.Array($$createType112);
+const $$createType148 = media$0.MergeIdentitiesResp.createFrom;
+const $$createType149 = $Create.Nullable($$createType148);
+const $$createType150 = library$0.NovelBookSourceCache.createFrom;
+const $$createType151 = $Create.Nullable($$createType150);
+const $$createType152 = library$0.NovelBrowsePage.createFrom;
+const $$createType153 = $Create.Nullable($$createType152);
+const $$createType154 = library$0.PreparedNovelSwitch.createFrom;
+const $$createType155 = $Create.Nullable($$createType154);
+const $$createType156 = $models.CastReceipt.createFrom;
+const $$createType157 = collect$0.RulePreview.createFrom;
+const $$createType158 = $Create.Nullable($$createType157);
+const $$createType159 = media$0.PlayLineQualityItem.createFrom;
 const $$createType160 = $Create.Nullable($$createType159);
-const $$createType161 = $Create.Array($$createType159);
-const $$createType162 = $models.LogPageResp.createFrom;
+const $$createType161 = $Create.Array($$createType160);
+const $$createType162 = $models.SourceProbe.createFrom;
 const $$createType163 = $Create.Nullable($$createType162);
-const $$createType164 = readingstate$0.Record.createFrom;
-const $$createType165 = $Create.Array($$createType164);
-const $$createType166 = $models.SchemaCompat.createFrom;
-const $$createType167 = source$0.SearchSourceResult.createFrom;
-const $$createType168 = $Create.Nullable($$createType167);
-const $$createType169 = collection$0.CollectScheduleConfig.createFrom;
-const $$createType170 = $models.SourceProbeTimeline.createFrom;
-const $$createType171 = $Create.Array($$createType170);
-const $$createType172 = media$0.PlayLineSpeedResp.createFrom;
-const $$createType173 = $Create.Nullable($$createType172);
-const $$createType174 = $models.DiagnosticsReceipt.createFrom;
-const $$createType175 = $models.WindowSizeResp.createFrom;
+const $$createType164 = $Create.Array($$createType162);
+const $$createType165 = $models.LogPageResp.createFrom;
+const $$createType166 = $Create.Nullable($$createType165);
+const $$createType167 = readingstate$0.Record.createFrom;
+const $$createType168 = $Create.Array($$createType167);
+const $$createType169 = $models.SchemaCompat.createFrom;
+const $$createType170 = source$0.SearchSourceResult.createFrom;
+const $$createType171 = $Create.Nullable($$createType170);
+const $$createType172 = collection$0.CollectScheduleConfig.createFrom;
+const $$createType173 = $models.SourceProbeTimeline.createFrom;
+const $$createType174 = $Create.Array($$createType173);
+const $$createType175 = media$0.PlayLineSpeedResp.createFrom;
 const $$createType176 = $Create.Nullable($$createType175);
+const $$createType177 = $models.DiagnosticsReceipt.createFrom;
+const $$createType178 = $models.WindowSizeResp.createFrom;
+const $$createType179 = $Create.Nullable($$createType178);

@@ -2,6 +2,7 @@ package collection
 
 import (
 	"cczjVideo/app/apperror"
+	"cczjVideo/app/collect"
 	"cczjVideo/app/db"
 	"cczjVideo/app/douban"
 
@@ -117,6 +118,9 @@ func (s *SchedulerService) Trigger(ctx context.Context, sourceKey, mode string, 
 		if row.Enabled != 1 {
 			return false, apperror.New(apperror.Conflict, "来源已停用")
 		}
+		if mode == "incremental" && !collect.SupportsIncremental(row) {
+			return false, apperror.New(apperror.Unsupported, "此接口未配置增量时间窗")
+		}
 		keys = []string{sourceKey}
 	} else {
 		rows, err := db.GetEnabledSourcesByKindContext(ctx, model.SourceKindVideo)
@@ -124,6 +128,9 @@ func (s *SchedulerService) Trigger(ctx context.Context, sourceKey, mode string, 
 			return false, err
 		}
 		for _, row := range rows {
+			if mode == "incremental" && !collect.SupportsIncremental(row) {
+				continue
+			}
 			keys = append(keys, row.SourceKey)
 		}
 		if len(keys) == 0 {
@@ -162,6 +169,9 @@ func (s *SchedulerService) SetSourceSchedule(ctx context.Context, req SourceSche
 		return apperror.New(apperror.Unsupported, "采集调度只支持视频源")
 	}
 
+	if req.Enabled && req.Mode == "incremental" && !collect.SupportsIncremental(source) {
+		return apperror.New(apperror.Unsupported, "此接口未配置增量时间窗")
+	}
 	interval := req.IntervalMin
 	if req.Enabled && (interval < 5 || interval > 1440 || (req.Mode != "full" && req.Mode != "incremental")) {
 		return apperror.New(apperror.Validation, "请选择采集模式并设置 5 到 1440 分钟的间隔")

@@ -57,7 +57,7 @@ func GetTypes(sourceKey string) ([]*model.VType, error) {
 	return GetTypesContext(context.Background(), sourceKey)
 }
 func GetTypesContext(ctx context.Context, sourceKey string) ([]*model.VType, error) {
-	rows, err := ExportSourceTypesContext(ctx, sourceKey)
+	rows, err := VisibleSourceTypesContext(ctx, sourceKey)
 	if err != nil {
 		return nil, err
 	}
@@ -67,9 +67,6 @@ func GetTypesContext(ctx context.Context, sourceKey string) ([]*model.VType, err
 		// 界面上就是一个说不出是什么、又点得动的空标签，所以读的时候一并修：trim 后为空就不出。
 		name := strings.TrimSpace(r.TypeName)
 		if name == "" {
-			continue
-		}
-		if !isGlobalTypeCollectEnabled(r.GlobalTypeID, name) {
 			continue
 		}
 		out = append(out, &model.VType{TypeId: model.FlexibleString(r.SourceTypeID), Name: name})

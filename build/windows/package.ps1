@@ -69,7 +69,7 @@ if (-not (Test-Path $appicon)) {
 }
 
 Step "generate icon.ico" {
-    & wails3 generate icons -input build/appicon.png -windowsfilename build/windows/icon.ico
+    & wails3 generate icons -input build/appicon.png -windowsfilename build/windows/icon.ico -macfilename .cache/windows-build.icns
 }
 
 Step "stamp version into info.generated.json" {

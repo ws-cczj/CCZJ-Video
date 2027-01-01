@@ -16,7 +16,7 @@ import SourceParamsGuide from './SourceParamsGuide.vue'
  * 展开与否由页面按 source_key 决定（expandedKey），这里只收一份 expanded，
  * 所以点一张卡不会连带展开邻居。探测也只往上抛事件，请求仍由页面发。
  */
-const props = defineProps<{
+const props = defineProps<{ incremental:boolean;
   source: SourceRow
   sourceKey: string
   expanded: boolean
@@ -116,7 +116,7 @@ const {
     <!-- 操作按钮行（始终可见） -->
     <div class="card-actions">
       <!-- 模式选择下拉 -->
-      <SelectDropdown :model-value="props.mode" :options="[{ value: 'full', label: tr('sources.fullCollect') }, { value: 'incremental', label: tr('sources.incrementalCollect') }, { value: 'once', label: tr('sources.onceCollect') }]" @update:model-value="(v: any) => { emit('update-mode', String(v)) }" :disabled="isRunning(props.sourceKey) || isPaused(props.sourceKey)" size="sm" />
+      <SelectDropdown :model-value="props.mode" :options="[{ value: 'full', label: tr('sources.fullCollect') }, ...(incremental?[{ value: 'incremental', label: tr('sources.incrementalCollect') }]:[]), { value: 'once', label: tr('sources.onceCollect') }]" @update:model-value="(v: any) => { emit('update-mode', String(v)) }" :disabled="isRunning(props.sourceKey) || isPaused(props.sourceKey)" size="sm" />
       <label v-if="props.mode === 'incremental'" class="lookback-control cczj-inline-flex cczj-items-center cczj-gap-2 cczj-flex-shrink-0">
         <input
           type="number"
@@ -145,7 +145,7 @@ const {
         <button class="icon-btn play-btn" @click="emit('collect')" :title="tr('sources.startCollect')">
           <Icon name="play" :size="14" />
         </button>
-        <button class="icon-btn incr-btn" @click="emit('collect-incremental')" :title="tr('sources.incrementalCollect')">
+        <button v-if="incremental" class="icon-btn incr-btn" @click="emit('collect-incremental')" :title="tr('sources.incrementalCollect')">
           <Icon name="refresh" :size="14" />
         </button>
         <button class="icon-btn export-btn" @click="emit('export')" :title="tr('common.export')">
@@ -174,7 +174,7 @@ const {
       <SourceCollectPanel :source-key="props.sourceKey" />
       <SourceLogPanel :source-key="props.sourceKey" />
       <SourceOpsPanel :source-key="props.sourceKey" />
-      <SourceSchedulePanel
+      <SourceSchedulePanel :incremental="incremental"
         :source-key="props.sourceKey"
         :visible="props.scheduleVisible"
         :form="props.scheduleForm"

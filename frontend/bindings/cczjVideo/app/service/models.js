@@ -84,6 +84,69 @@ export class ApplicationModeStatus {
     }
 }
 
+export class CachedVideoAccess {
+    /**
+     * Creates a new CachedVideoAccess instance.
+     * @param {Partial<CachedVideoAccess>} [$$source = {}] - The source object to create the CachedVideoAccess.
+     */
+    constructor($$source = {}) {
+        if (!("source" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["source"] = "";
+        }
+        if (!("id" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("category" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["category"] = "";
+        }
+        if (!("class_name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["class_name"] = "";
+        }
+        if (!("tags" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["tags"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CachedVideoAccess instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {CachedVideoAccess}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CachedVideoAccess(/** @type {Partial<CachedVideoAccess>} */($$parsedSource));
+    }
+}
+
 /**
  * CastReceipt explicitly links frontend handoff evidence to the accepting RPC.
  */
@@ -2980,6 +3043,55 @@ export const VideoDownloadStatus = engine$0.Status;
 /**
  * @typedef {engine$0.Status} VideoDownloadStatus
  */
+
+export class VideoPrivacyRequest {
+    /**
+     * Creates a new VideoPrivacyRequest instance.
+     * @param {Partial<VideoPrivacyRequest>} [$$source = {}] - The source object to create the VideoPrivacyRequest.
+     */
+    constructor($$source = {}) {
+        if (!("action" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["action"] = "";
+        }
+        if (!("password" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["password"] = "";
+        }
+        if (!("type_name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["type_name"] = "";
+        }
+        if (!("hidden" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["hidden"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new VideoPrivacyRequest instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {VideoPrivacyRequest}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new VideoPrivacyRequest(/** @type {Partial<VideoPrivacyRequest>} */($$parsedSource));
+    }
+}
 
 /**
  * WindowSizeResp 窗口尺寸响应

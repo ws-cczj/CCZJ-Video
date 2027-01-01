@@ -2,6 +2,7 @@ package service
 
 import (
 	"cczjVideo/app/apperror"
+	"cczjVideo/app/collect"
 	"cczjVideo/app/diagnosticrecording"
 	"cczjVideo/app/lifecycle"
 	"cczjVideo/app/operation"
@@ -38,7 +39,7 @@ func runRequest[T any](a *App, ctx context.Context, name string, work func(conte
 			return zero, admissionErr
 		}
 	}
-	return operation.Run(ctx, operation.Meta{Name: name, Mode: mode, Pipeline: requestPipeline(name)}, a.observeOperation, work)
+	return operation.Run(collect.WithRuleBudget(ctx, a.networkBudget), operation.Meta{Name: name, Mode: mode, Pipeline: requestPipeline(name)}, a.observeOperation, work)
 }
 
 func (a *App) observeOperation(result operation.Result) {

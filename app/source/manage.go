@@ -4,6 +4,7 @@ import (
 	"cczjVideo/app/apperror"
 	"cczjVideo/app/applog"
 	"cczjVideo/app/cache"
+	"cczjVideo/app/collect"
 	"cczjVideo/app/db"
 	"cczjVideo/app/model"
 	"cczjVideo/app/operation"
@@ -78,6 +79,9 @@ func AddSourceContext(ctx context.Context, s *model.Source) (err error) {
 	if existing != nil {
 		return apperror.Newf(apperror.Conflict, "来源 %s 已存在", s.SourceKey)
 	}
+	if err := collect.ValidateVideoRules(s); err != nil {
+		return err
+	}
 	if err := db.CreateSourceWithDefault(ctx, s); err != nil {
 		return err
 	}
@@ -97,6 +101,9 @@ func UpdateSourceContext(ctx context.Context, s *model.Source) (err error) {
 	s.ApiUrl = strings.TrimSpace(s.ApiUrl)
 	if err := model.ValidateSourceURL(s.ApiUrl); err != nil {
 		return apperror.Wrap(apperror.Validation, err, "invalid api_url")
+	}
+	if err := collect.ValidateVideoRules(s); err != nil {
+		return err
 	}
 	if err := db.UpdateSourceMetadataContext(ctx, s); err != nil {
 		return err

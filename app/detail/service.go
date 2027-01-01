@@ -119,6 +119,15 @@ func (s *Service) ttlNow() time.Duration {
 	return FreshnessTTL(raw)
 }
 
+// InvalidateAll also prevents outstanding refreshes from repopulating a new session.
+func (s *Service) InvalidateAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revision++
+	clear(s.cache)
+	s.cacheBytes = 0
+}
+
 // InvalidateSource is called after source configuration changes so a cached
 // detail can never outlive its request strategy.
 func (s *Service) InvalidateSource(sourceKey string) {
@@ -267,6 +276,11 @@ func (s *Service) fetchShared(waiter, request context.Context, catalog *db.Catal
 		if revision == s.revision {
 			if err == nil {
 				s.putCache(key, snapshot, size, ttl)
+			} else if apperror.Is(err, apperror.NotFound) {
+				if stale, ok := s.cache[key]; ok {
+					delete(s.cache, key)
+					s.cacheBytes -= stale.bytes
+				}
 			} else if stale, ok := s.cache[key]; ok && stale.result != nil {
 				stale.expires = time.Now().Add(ttl)
 				s.cache[key] = stale

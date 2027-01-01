@@ -117,7 +117,11 @@ func (s *Service) Bind(ctx context.Context, b Binding) error {
 	if err := ValidateBinding(b); err != nil {
 		return err
 	}
-	// Both normalized matches and manual corrections must resolve a concrete
+	if b.TimingMode != "" {
+		return s.store.adjustTiming(ctx, b)
+	}
+	b.AutoOffsetMS, b.LocalDurationMS = 0, 0
+	// New bindings must resolve a concrete
 	// remote pool before publishing a binding. Array positions are not identities.
 	p, err := s.provider(ctx, b.Episode.Provider)
 	if err != nil {
@@ -285,9 +289,10 @@ func (s *Service) readBoundWindow(ctx context.Context, binding *Binding, positio
 	}
 	sourcePosition := positionMS - binding.OffsetMS
 	start := max(int64(0), sourcePosition-10000)
-	end := max(int64(0), sourcePosition+75000)
+	end := max(int64(0), sourcePosition) + 75000
 	result := &Window{Provider: e.Provider, EpisodeID: e.EpisodeID, StartMS: start, EndMS: end, Items: []Item{}, Warnings: []string{}, Cached: true}
-	if sourcePosition < -75000 {
+	if !initial && sourcePosition < -75000 {
+		result.EndMS = 0
 		return result, nil
 	}
 	indexStarted := time.Now()
@@ -330,6 +335,12 @@ func (s *Service) readBoundWindow(ctx context.Context, binding *Binding, positio
 func (s *Service) readWindowSegments(ctx context.Context, p Provider, e Episode, segments []Segment, result *Window) (*Window, error) {
 	ctx = context.WithValue(ctx, matchHTTPStageKey{}, "dm_segment")
 	start, end := result.StartMS, result.EndMS
+	// Reserve space for every second of an overloaded window. Keep the normal
+	// path lossless and the identity set bounded even across overlapping segments.
+	const windowLimit = 12000
+	seconds := int((end-start)/1000) + 1
+	perSecond := max(1, windowLimit/seconds)
+	var counts []int
 	seen := map[string]bool{}
 	loadedCount := 0
 	for _, segment := range segments {
@@ -385,13 +396,29 @@ func (s *Service) readWindowSegments(ctx context.Context, p Provider, e Episode,
 			if seen[identity] {
 				continue
 			}
+			if counts == nil && len(result.Items) == windowLimit {
+				result.Warnings = append(result.Warnings, "density_limited")
+				counts = make([]int, seconds)
+				kept := result.Items[:0]
+				for _, prior := range result.Items {
+					bucket := (prior.TimeMS - start) / 1000
+					if counts[bucket] < perSecond {
+						counts[bucket]++
+						kept = append(kept, prior)
+					}
+				}
+				clear(result.Items[len(kept):])
+				result.Items = kept
+			}
+			if counts != nil {
+				bucket := (item.TimeMS - start) / 1000
+				if counts[bucket] >= perSecond {
+					continue
+				}
+				counts[bucket]++
+			}
 			seen[identity] = true
 			result.Items = append(result.Items, item)
-			if len(result.Items) >= 12000 {
-				result.Warnings = append(result.Warnings, "density_limited")
-				result.Items = sorted(result.Items)
-				return result, nil
-			}
 		}
 	}
 	result.Items = sorted(result.Items)

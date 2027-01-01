@@ -67,7 +67,7 @@ onBeforeUnmount(cancel)
 </template>
 
 <style scoped>
-.portrait-controls { inset: auto 0 0; z-index: 25; padding: 60px 18px 8px; color: #fff; background: linear-gradient(transparent, #0009 45%, #000b); }
+.portrait-controls { inset: auto 0 0; z-index: 25; padding: 42px max(14px,env(safe-area-inset-right,0px)) max(8px,env(safe-area-inset-bottom,0px)) max(14px,env(safe-area-inset-left,0px)); color: #fff; background: linear-gradient(transparent, #0009 45%, #000b); }
 .portrait-controls :deep(.drama-info) { @apply cczj-pointer-events-auto; }
 .portrait-controls :deep(.drama-info button),.portrait-sound { touch-action: manipulation; }
 .portrait-controls-wide { padding:64px 24px 0;background:linear-gradient(transparent,#0003 65%,#0007); }

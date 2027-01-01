@@ -64,7 +64,7 @@ html[data-cczj-platform="mobile"] .app-shell { padding: 0; @apply cczj-h-full; }
 .cczj-mobile-tool { @apply cczj-flex cczj-items-center cczj-gap-6; min-height: 68px; padding: 12px 14px; @apply cczj-no-underline; color: inherit; }
 .cczj-mobile-tool + .cczj-mobile-tool { @apply cczj-border-top; }
 .cczj-mobile-tool > svg { @apply cczj-flex-shrink-0 cczj-text-secondary; }
-.cczj-mobile-tool-icon { @apply cczj-grid; place-items: center; @apply cczj-flex-shrink-0; width: 36px; height: 36px; border-radius: 10px; background: var(--bg-secondary); color: var(--accent-dim); }
+.cczj-mobile-tool-icon { @apply cczj-grid; place-items: center; @apply cczj-flex-shrink-0; width: 36px; height: 36px; border-radius: 10px; background: var(--bg-secondary); @apply cczj-text-accent-readable; }
 .cczj-mobile-tool-copy { @apply cczj-flex-1 cczj-min-w-0 cczj-flex cczj-flex-col cczj-gap-2; }
 .cczj-mobile-tool strong { @apply cczj-text-base; }
 .cczj-mobile-tool-copy > span { @apply cczj-text-secondary cczj-text-sm cczj-leading-normal; }

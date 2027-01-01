@@ -24,6 +24,9 @@ var assets embed.FS
 //go:embed icon.png
 var appIcon []byte
 
+//go:embed build/android/app/src/main/res/drawable/cczj_spring.png
+var springIcon []byte
+
 // buildApp 装配 Wails 应用：注册 service.App 作为唯一绑定入口，挂上同域 HLS
 // 代理中间件、无边框主窗口和系统托盘。业务逻辑一律不在这一层。
 func buildApp() (*application.App, error) {
@@ -199,6 +202,19 @@ func buildApp() (*application.App, error) {
 	systray.SetIcon(appIcon)
 	systray.SetTooltip("CCZJ Video")
 	service.SetSystemTray(systray)
+	removeIconListener := app.Event.On("appearance:spring", func(event *application.CustomEvent) {
+		enabled, ok := event.Data.(bool)
+		if !ok {
+			return
+		}
+		icon := appIcon
+		if enabled {
+			icon = springIcon
+		}
+		app.SetIcon(icon)
+		systray.SetIcon(icon)
+	})
+	app.OnShutdown(removeIconListener)
 
 	trayMenu := app.Menu.New()
 	trayMenu.Add("显示主窗口").OnClick(func(ctx *application.Context) {

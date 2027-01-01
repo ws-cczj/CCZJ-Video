@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { tr } from '../locales'
 import Icon from '../components/Icon.vue'
 import { useDownloadStore } from '../stores/download'
+import SpringCouplets from '../components/SpringCouplets.vue'
+import { useThemeStore } from '../stores/theme'
 import Sidebar from '../components/Sidebar.vue'
 import MobileRouteStage from '../mobile/MobileRouteStage.vue'
 import { shortDramaScene } from '../player/shortDrama/scene'
@@ -11,6 +13,7 @@ import { videoNavigationPaths } from './videoNavigation'
 const cached = ['Home','Search','ShortDrama','Sources','Favorites','History','Recent','Downloads','Settings']
 const dl = useDownloadStore(), router = useRouter()
 const route=useRoute()
+const theme = useThemeStore()
 const shortDramaPlayback=computed(()=>shortDramaScene(route,false)==='playback')
 // 下载悬浮球显示逻辑：任务<1 时不显示；任务>=1 且鼠标靠近右下角时显示
 const fabVisible = ref(false)
@@ -47,9 +50,10 @@ watch(() => dl.activeCount > 0, (active, _previous, cleanup) => {
     <Sidebar v-if="!shortDramaPlayback" />
     <MobileRouteStage class="desktop-video-stage" :mobile="false" :cache="cached" :sections="videoNavigationPaths">
       <template #default="{ Component, route: shownRoute }">
-        <main class="main-content" :class="{ 'short-drama-host': shownRoute.path === '/short-drama' }">
+        <main class="main-content" :class="{ 'full-stage': shownRoute.path === '/short-drama' || shownRoute.path === '/new-year' }">
           <component :is="Component" :class="{ 'cczj-h-full': shownRoute.path === '/short-drama' }" />
         </main>
+        <SpringCouplets v-if="shownRoute.path === '/' && theme.currentId === 'happy_new_year'" />
       </template>
     </MobileRouteStage>
   </div>
@@ -72,5 +76,5 @@ watch(() => dl.activeCount > 0, (active, _previous, cleanup) => {
 </template>
 
 <style scoped>
-.main-content.short-drama-host { padding: 0; @apply cczj-overflow-hidden; }
+.main-content.full-stage { padding: 0; @apply cczj-overflow-hidden; }
 </style>

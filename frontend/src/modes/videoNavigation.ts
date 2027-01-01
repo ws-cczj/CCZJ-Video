@@ -9,6 +9,7 @@ const browse: readonly VideoNavigationItem[] = [
   { path:'/recent',labelKey:'sidebar.recent',icon:'clock' },
   { path:'/favorites',labelKey:'sidebar.favorites',icon:'star' },
   { path:'/history',labelKey:'sidebar.history',icon:'history' },
+  { path:'/new-year',labelKey:'newYear.square',icon:'sparkle' },
 ]
 const management: readonly VideoNavigationItem[] = [
   { path:'/sources',labelKey:'sidebar.sources',icon:'source' },

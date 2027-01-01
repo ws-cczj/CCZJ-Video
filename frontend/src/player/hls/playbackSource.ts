@@ -7,7 +7,7 @@ import { adaptiveForwardBuffer } from '../../utils/ts-cache/network'
 import { playbackTransportURL } from '../../platform/mediaTransport'
 import { isIOSRuntime } from '../../api/runtime'
 import { hlsWorkerConfig } from './worker'
-import { checkpointPausedTransport, type BlockedSegment } from '../../utils/ts-cache/prefetch'
+import { warmVariant, checkpointPausedTransport, type BlockedSegment } from '../../utils/ts-cache/prefetch'
 import { byteRangeOf } from '../../utils/ts-cache/segment-key'
 import { cacheHas } from '../../utils/ts-cache/memory-cache'
 import { confirmSegmentDecoded, rejectSegmentContent, transferFailure, transferSucceededSince } from '../../utils/ts-cache/transfer'
@@ -21,6 +21,7 @@ type SourceError = 'unsupported' | 'load_failed' | 'fatal' | 'timeout'
 /** Transport owns HLS/cache integration and recovery. The view receives stream
  * metadata and error outcomes; it never needs HLS event names or loader config. */
 export function createPlaybackSource(deps: {
+  introBoundary?: (milliseconds: number) => void
   streams: (streams: StreamVariantInfo[]) => void
   error: (code: SourceError, detail?: string) => void
   fatal: (detail: string) => void
@@ -51,6 +52,7 @@ export function createPlaybackSource(deps: {
 
   function dispose(video?: HTMLVideoElement): void {
     suspended = false
+    deps.introBoundary?.(0)
     releaseRecovery?.(); releaseRecovery = undefined
     resumeRecovery = undefined
     retrySegment = undefined; skipSegment = undefined; deps.segmentIssue?.(null)
@@ -114,6 +116,7 @@ export function createPlaybackSource(deps: {
         }, scope, () => bypassDiskPlaylists, lease.guard(() => deps.progress?.()))
       }
     }
+    const preparedVariant = startPosition <= 0 ? warmVariant(url) : undefined
     const forward = adaptiveForwardBuffer()
     const hls = engine.create(video, {
       autoStartLoad: !suspended, startPosition,
@@ -265,6 +268,11 @@ export function createPlaybackSource(deps: {
         deps.progress?.()
         deps.startup?.('player_manifest_parsed', { start_seconds: startPosition })
       }
+      if (preparedVariant) {
+        const preparedLevel = data.levels.findIndex(level => absolute(level.uri, playbackURL) === preparedVariant)
+        // Only the initial variant is hinted. Adaptive switching remains enabled.
+        if (preparedLevel >= 0) hls.startLevel = preparedLevel
+      }
       streams = data.levels.filter(level => level.bitrate > 0).map(level => ({
         bandwidth: level.bitrate,
         resolution: level.width && level.height ? `${level.width}x${level.height}` : '',
@@ -275,6 +283,16 @@ export function createPlaybackSource(deps: {
     }))
     hls.on(Hls.Events.LEVEL_LOADED, lease.guard((_event: unknown, data: LevelLoadedData) => {
       if (!fragments.length && data.details.fragments.length) deps.startup?.('player_level_loaded', { fragments: data.details.fragments.length })
+      // A single early discontinuity in a complete playlist is only a hint.
+      // The matcher separately checks it against the remote edition length.
+      if (!fragments.length && !data.details.live && deps.introBoundary) {
+        const list = data.details.fragments
+        const first = list[0]
+        if (first && first.start === 0 && list.at(-1)?.cc === first.cc + 1) {
+          const boundary = list.find(fragment => fragment.cc !== first.cc)?.start
+          if (boundary && boundary >= 10 && boundary <= 180) deps.introBoundary(Math.round(boundary * 1000))
+        }
+      }
       fragments = data.details.fragments
       TsCache.setTargetDuration(data.details.targetduration || 6)
       if (!streams.length && fragments[0]) {

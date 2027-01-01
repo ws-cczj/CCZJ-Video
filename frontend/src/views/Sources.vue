@@ -17,6 +17,7 @@ import Icon from '../components/Icon.vue'
 import { Button, MotionTransition, Spinner as LoadingSpinner, Empty as EmptyState, Select as SelectDropdown } from '../components/ui'
 import { useConfirmStore } from '../stores/confirm'
 import { tr } from '../locales'
+import {sourceCapabilities} from './sources/videoRules'
 import SourceCard from './sources/SourceCard.vue'
 import SourceFormModal from './sources/SourceFormModal.vue'
 import SourceImportModal from './sources/SourceImportModal.vue'
@@ -70,7 +71,8 @@ const filteredSources = computed(() => {
 const selectedModes = ref<Map<string, string>>(new Map())
 const selectedHours = ref<Map<string, number>>(new Map())
 function getMode(key: string): string {
-  return selectedModes.value.get(key) || 'full'
+  const mode=selectedModes.value.get(key) || 'full'
+  return mode==='incremental' && !supportsTime(key)?'full':mode
 }
 function getHours(key: string): number {
   return selectedHours.value.get(key) || 0
@@ -107,6 +109,9 @@ function toggleExpand(key: string): void {
 const scheduleVisible = ref<Set<string>>(new Set())
 const scheduleForms = ref<Map<string, ScheduleForm>>(new Map())
 
+function supportsTime(key:string){
+  return sourceCapabilities(sourceStore.sources.find(source=>sk(source)===key)?.strategy_config).incremental
+}
 function openSchedule(key: string): void {
   const set = scheduleVisible.value
   if (set.has(key)) {
@@ -118,9 +123,9 @@ function openSchedule(key: string): void {
   scheduleVisible.value = new Set(set)
   const item = collectStore.schedulerStatus?.source_schedules?.find((s: SourceScheduleItem) => s.source_key === key)
   if (item) {
-    scheduleForms.value.set(key, { enabled: item.enabled, mode: item.mode || 'incremental', interval_min: item.interval_min || 30 })
+    scheduleForms.value.set(key, { enabled: item.enabled, mode: supportsTime(key)?item.mode || 'incremental':'full', interval_min: item.interval_min || 30 })
   } else {
-    scheduleForms.value.set(key, { enabled: false, mode: 'incremental', interval_min: 30 })
+    scheduleForms.value.set(key, { enabled: false, mode: supportsTime(key)?'incremental':'full', interval_min: 30 })
   }
 }
 
@@ -459,6 +464,8 @@ watch(configurations, (current, previous) => {
   const changed = new Set([...previous.keys(), ...current.keys()])
   for (const key of changed) {
     if (current.get(key) === previous.get(key)) continue
+    if(expandedKey.value===key)paramsDoc.value=null
+    if(!supportsTime(key) && scheduleForms.value.get(key)?.mode==='incremental')scheduleForms.value.delete(key)
     delete probes.value[key]
     delete timelines.value[key]
     timelineRead++
@@ -555,6 +562,7 @@ onBeforeUnmount(stopProbeLoop)
         :source-key="sk(s)"
         :data-collection-source="sk(s)"
         :expanded="expandedKey === sk(s)"
+        :incremental="supportsTime(sk(s))"
         :mode="getMode(sk(s))"
         :hours="getHours(sk(s))"
         :slots="slotsOf(sk(s))"

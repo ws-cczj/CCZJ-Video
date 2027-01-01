@@ -76,6 +76,7 @@ const router = createRouter({
       path: '/search',
       component: () => import('../views/Search.vue'),
     },
+    { path: '/new-year', component: () => import('../views/NewYearSquare.vue'), meta: { title: 'newYear.square' } },
     { path: '/short-drama', component: () => import('../views/ShortDrama.vue'), meta: { title: 'shortDrama.title' } },
     {
       path: '/recent',

@@ -5,8 +5,11 @@ import { Window } from '../api/runtime'
 import { WindowIsMax, WindowToggleMax } from '../api/app'
 import Icon from './Icon.vue'
 import appIcon from '../../../icon.png'
-
-defineProps<{ cinema?: boolean }>()
+import lantern from '../assets/spring.svg'
+import { springIcon } from '../platform/bootAppearance'
+import { useThemeStore } from '../stores/theme'
+const theme = useThemeStore()
+defineProps<{ cinema?: boolean, decorated?: boolean }>()
 const isMaximized = ref(false)
 let alive = true
 
@@ -84,10 +87,12 @@ function onQuit(): void {
     @dblclick="onToggleMax"
   >
     <div class="titlebar-left" style="--wails-draggable: drag">
-      <img class="app-badge" :src="appIcon" alt="" width="22" height="22" draggable="false" />
+      <img class="app-badge" :src="theme.festive?springIcon:appIcon" alt="" width="22" height="22" draggable="false" />
       <span class="app-title">CCZJ Video</span>
     </div>
-    <div class="titlebar-controls" style="--wails-draggable: no-drag">
+
+    <img v-if="decorated" class="lantern-static cczj-absolute cczj-pointer-events-none" :src="lantern" width="25" height="28" alt="" draggable="false" />
+    <div @dblclick.stop class="titlebar-controls" style="--wails-draggable: no-drag">
       <button
         class="tb-btn minimize"
         @click="onMinimize"

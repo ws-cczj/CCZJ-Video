@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 100">
+ <defs>
+  <linearGradient id="silk" x2="0.2" y2="1"><stop stop-color="#ff5940"/><stop offset=".55" stop-color="#df211d"/><stop offset="1" stop-color="#a20a18"/></linearGradient>
+  <linearGradient id="gold"><stop stop-color="#bb711c"/><stop offset=".46" stop-color="#ffe187"/><stop offset="1" stop-color="#ba6516"/></linearGradient>
+  <g id="lamp">
+   <path d="M0 0v25m0 42v9" stroke="#b64b1c" stroke-width="2"/>
+   <path d="m0 8-5 5 5 5 5-5Z" fill="none" stroke="#d28a29" stroke-width="2"/>
+   <rect x="-23" y="27" width="46" height="36" rx="18" fill="url(#silk)" stroke="#d28a29" stroke-width="2"/>
+   <path d="M-5 27C-19 34-19 56-5 63M5 27C19 34 19 56 5 63" fill="none" stroke="#ffca66" stroke-width="1.5"/>
+   <path fill="url(#gold)" d="M-9 23H9v5H-9zm0 39H9v5H-9z"/>
+   <circle cy="73" r="4" fill="#f6b53e"/>
+   <path d="m-2 77-2 16m4-16v19m2-19 2 16" stroke="#ce2820" stroke-width="2"/>
+  </g>
+ </defs>
+ <use href="#lamp" x="29"/>
+ <use href="#lamp" transform="translate(68 0) scale(.68)"/>
+</svg>

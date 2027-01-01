@@ -2,6 +2,7 @@ package service
 
 import (
 	CCZJ "cczjVideo/app/cczj"
+	"cczjVideo/app/collect"
 	"context"
 
 	"cczjVideo/app/apperror"
@@ -56,7 +57,7 @@ func (a *App) modeWork() *lifecycle.Group {
 }
 
 func (a *App) startMode(mode string) {
-	group := lifecycle.NewGroupWithContext(a.background.Context())
+	group := lifecycle.NewGroupWithContext(collect.WithRuleBudget(a.background.Context(), a.networkBudget))
 	a.modeMu.Lock()
 	a.mode, a.modeTasks = mode, group
 	a.modeMu.Unlock()

@@ -125,15 +125,33 @@ export function contrastText(background:string):string {
 }
 /** Keep a role's hue while making its label readable on known soft surfaces. */
 export function readableForeground(seed:string,surfaces:readonly string[],minimum=4.5):string {
-  const score=(color:string)=>Math.min(...surfaces.map(surface=>contrastRatio(surface,color)))
-  if(!surfaces.length||score(seed)>=minimum)return seed
-  const towardsDark=score('#000000')>=score('#ffffff')
-  const lightness=oklch(seed)[0]
-  for(let step=1;step<=34;step++){
-    const color=perceptualTone(seed,lightness+(towardsDark?-1:1)*step*.03,.2)
-    if(score(color)>=minimum)return color
+  if (!surfaces.length) return seed
+  const bases = [...new Set(surfaces)].map(color => relativeLuminance(color) + .05)
+  function score(color: string) {
+    const value = relativeLuminance(color) + .05
+    let worst = Infinity
+    for (const base of bases) worst = Math.min(worst, Math.max(value / base, base / value))
+    return worst
   }
-  return towardsDark?'#000000':'#ffffff'
+  let best = seed
+  let bestScore = score(seed)
+  if (bestScore >= minimum) return seed
+  const black = score('#000000'), white = score('#ffffff')
+  const direction = black >= white ? -1 : 1
+  const lightness = oklch(seed)[0]
+  // Mixed light and dark surfaces can make both extremes worse than a midtone.
+  const directions = Math.max(black, white) < minimum ? [direction, -direction] : [direction]
+  for (let step = 1; step <= 34; step++) {
+    for (const sign of directions) {
+      const level = lightness + sign * step * .03
+      if (level < -.03 || level > 1.03) continue
+      const color = perceptualTone(seed, level, .2)
+      const ratio = score(color)
+      if (ratio >= minimum) return color
+      if (ratio > bestScore) { best = color; bestScore = ratio }
+    }
+  }
+  return best
 }
 /** Composite a known translucent surface; wallpaper pixels are not sampled. */
 export function compositeColor(surface:string,base:string):string {

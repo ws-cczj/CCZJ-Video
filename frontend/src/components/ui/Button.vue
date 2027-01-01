@@ -181,7 +181,7 @@ const accessibleLabel = computed(() => props.ariaLabel
   @apply cczj-text-primary;
 }
 }
-.ui-btn--text:active { @apply cczj-text-accent; }
+.ui-btn--text:active { @apply cczj-text-accent-readable; }
 
 /* ========== Variant: Overlay ========== */
 /* 浮动在卡片/图片上方的按钮（如删除、关闭标记）。

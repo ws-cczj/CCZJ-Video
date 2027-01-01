@@ -171,6 +171,9 @@ func (s *Scheduler) runAllSourcesOnce(gen uint64, mode model.CollectMode, hours 
 	}
 
 	for i, src := range sources {
+		if mode == model.CollectModeIncremental && !collect.SupportsIncremental(src) {
+			continue
+		}
 		select {
 		case <-s.appContext().Done():
 			return
@@ -213,7 +216,7 @@ func (s *Scheduler) startSourceTimers() {
 			continue
 		}
 		sc := src.GetScheduleConfig()
-		if sc == nil || !sc.Enabled {
+		if sc == nil || !sc.Enabled || (sc.Mode == "" || sc.Mode == model.CollectModeIncremental) && !collect.SupportsIncremental(src) {
 			continue
 		}
 		s.scheduleSource(src.SourceKey, sc)
@@ -296,7 +299,7 @@ func (s *Scheduler) refreshSourceTimer(key string, previous *time.Timer) {
 		return
 	}
 	config := row.GetScheduleConfig()
-	if config == nil || !config.Enabled {
+	if config == nil || !config.Enabled || (config.Mode == "" || config.Mode == model.CollectModeIncremental) && !collect.SupportsIncremental(row) {
 		s.removeSourceTimer(key, previous)
 		return
 	}

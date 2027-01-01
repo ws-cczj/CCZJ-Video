@@ -2,9 +2,11 @@ import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import type { PlayerPlatform } from '../player/platform'
 import { formatPlaybackTime } from '../player/videoInfoFormat'
 
+type GestureMedia = Pick<HTMLVideoElement,'currentTime'|'duration'|'volume'|'muted'|'playbackRate'|'readyState'|'paused'|'ended'> & EventTarget
+
 /** One pointer owns one gesture. Scrubbing commits once on release; cancellation never seeks. */
 export function useMobilePlayerGestures(options: {
-  enabled: boolean; device: PlayerPlatform['device']; video: () => HTMLVideoElement | null; visible: () => void; onVolume: (value: number) => void
+  enabled: boolean; device: PlayerPlatform['device']; video: () => GestureMedia | null; visible: () => void; onVolume: (value: number) => void
   onStart?: () => void
   surface?: () => HTMLElement | undefined
   onContact?: () => void
@@ -27,8 +29,10 @@ export function useMobilePlayerGestures(options: {
   let collapse: ReturnType<typeof setTimeout> | undefined
   let suppressClick = false
   let hold: ReturnType<typeof setTimeout> | undefined
-  let boosted: { video: HTMLVideoElement; rate: number } | null = null
+  let boosted: { video: GestureMedia; rate: number } | null = null
   let swipe = 0
+  let axis: 'vertical' | 'horizontal' | undefined
+  let recentY = 0, recentTime = 0, velocity = 0
   function clearHold(): void { if (hold) clearTimeout(hold); hold = undefined }
   function restoreRate(): void {
     const saved = boosted
@@ -44,7 +48,7 @@ export function useMobilePlayerGestures(options: {
   let start: { id: number; root: HTMLElement; x: number; y: number; width: number; height: number;
     time: number; duration: number; brightness: number; volume: number; target: number; side: boolean; native: boolean } | null = null
   function down(e: PointerEvent): void {
-    if (options.enabled && !e.isPrimary) { cancel(); return }
+    if (options.enabled && !e.isPrimary) { cancel(); suppressClick = true; return }
     if (!options.enabled || !e.isPrimary || e.button !== 0) return
     cancel()
     suppressClick = false
@@ -54,13 +58,18 @@ export function useMobilePlayerGestures(options: {
     const video = options.video()
     // A buffering portrait item must still allow a swipe to another item.
     if (options.interaction !== 'portrait' && (!video || video.readyState < 1)) return
-    options.onContact?.()
+
     // DOM clears event.currentTarget after dispatch; the hold fires later.
     const root = e.currentTarget as HTMLElement
     const r = root.getBoundingClientRect(), device = options.device.read()
     // Match the navigation gesture boundary. Android's edge Back must not
     // acquire a seek/hold owner, including when the player fills the display.
     if (e.pointerType !== 'mouse' && (e.clientX < 20 || e.clientX > window.innerWidth - 20)) return
+    options.onContact?.()
+    axis = undefined
+    recentY = e.clientY
+    recentTime = e.timeStamp
+    velocity = 0
     if (hide) clearTimeout(hide)
     if (collapse) clearTimeout(collapse)
     kind.value = ''; hud.value = ''; seekTarget.value = -1; compact.value = false; active.value = false
@@ -95,7 +104,17 @@ export function useMobilePlayerGestures(options: {
       if (Math.hypot(dx, dy) < 10 && !suppressClick) return
       clearHold()
       suppressClick = true
-      swipe = portraitDistance(dx, dy)
+      // Lock after touch slop. A diagonal move must not reverse a horizontal gesture.
+      axis ??= Math.abs(dy) > Math.abs(dx) * 1.15 ? 'vertical' : 'horizontal'
+      if (axis === 'horizontal') return
+      const elapsed = e.timeStamp - recentTime
+      if (elapsed >= 8) {
+        const speed = (e.clientY - recentY) / elapsed
+        velocity = elapsed > 100 || velocity * speed < 0 ? speed : .35 * velocity + .65 * speed
+        recentY = e.clientY
+        recentTime = e.timeStamp
+      }
+      swipe = dy
       options.onSwipeProgress?.(swipe)
       ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
       e.preventDefault()
@@ -137,9 +156,6 @@ export function useMobilePlayerGestures(options: {
       }
     }
   }
-  function portraitDistance(x: number, y: number): number {
-    return Math.abs(y) >= 10 && Math.abs(y) > Math.abs(x) * 1.4 ? y : 0
-  }
   function end(e: PointerEvent): void {
     const s = start
     if (!s || e.pointerId !== s.id) return
@@ -149,7 +165,11 @@ export function useMobilePlayerGestures(options: {
     active.value = false
     const direction = swipe
     swipe = 0
-    if (options.interaction === 'portrait' && Math.abs(direction) >= 50 && e.type === 'pointerup') {
+    const speed = e.timeStamp - recentTime < 90 ? velocity : 0
+    const threshold = Math.min(144, Math.max(54, s.height * .16))
+    const flick = direction * speed > 0 && Math.abs(speed) >= .55 && Math.abs(direction) >= 24
+    if (options.interaction === 'portrait' && axis === 'vertical' && e.type === 'pointerup' &&
+        (flick || (Math.abs(direction) >= threshold && Math.sign(direction) * speed > -.45))) {
       options.onSwipe?.(direction < 0 ? 'next' : 'previous')
       return
     }

@@ -67,6 +67,7 @@ final class CczjDiagnosticFiles {
         String name = file.getName().toLowerCase(Locale.ROOT);
         boolean permitted = exports.equals(file.getParentFile()) && name.startsWith("backup_")
                 && (name.endsWith(".json.br") || name.endsWith(".json.gz") || name.endsWith(".json"));
+        permitted |= exports.equals(file.getParentFile()) && name.startsWith("source_rule_") && name.endsWith(".json");
         for (String directory : new String[]{"diagnostics", "logs"}) {
             String root = new File(exports, directory).getCanonicalPath() + File.separator;
             permitted |= file.getPath().startsWith(root);

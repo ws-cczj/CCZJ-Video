@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cczjVideo/app/apperror"
 	"cczjVideo/app/applog"
 	"cczjVideo/app/model"
 	"encoding/json"
@@ -269,6 +270,12 @@ func (f *StrategyFactory) CreateStrategyFromSource(source *model.Source) SourceS
 	}
 	c := StrategyConfig{ApiUrl: source.ApiUrl}
 	if raw := strings.TrimSpace(source.StrategyConfig); raw != "" {
+		if rules, err := parseRules(source.ApiUrl, raw); err != nil {
+			return &ruleStrategy{invalid: apperror.Newf(apperror.Validation, "自定义接口配置无效 (%s)", err)}
+		} else if rules != nil {
+			rules.sourceKey = source.SourceKey
+			return rules
+		}
 		parsed := StrategyConfig{}
 		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 			// A hand-edited or half-written config must not brick the source for

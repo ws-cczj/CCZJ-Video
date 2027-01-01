@@ -13,6 +13,7 @@ import { useApplicationMode } from '../modes/applicationMode'
 import { APPLICATION_MODES } from '../modes/definitions'
 import { markStartup } from '../diagnostics/startup'
 
+import { springIcon } from '../platform/bootAppearance'
 import splashGreen from '../assets/images/green.png'
 import splashBitblue from '../assets/images/bitblue.png'
 import splashBitpurple from '../assets/images/bitpurple.png'
@@ -45,7 +46,12 @@ let revealFrame = 0
 function selectImage(): void {
   if (disposed || bgSrc.value) return
   stopTheme?.()
-  bgSrc.value = SPLASH_MAP[theme.launchSplash]
+  if(appMode.mode!=='video' && !theme.festive){
+    ready.value=true
+    finishTimer=setTimeout(dismiss,850)
+    return
+  }
+  bgSrc.value = theme.festive ? springIcon : SPLASH_MAP[theme.launchSplash]
   monochrome.value=theme.launchSplash==='grey'
 }
 function dismiss(): void {
@@ -81,7 +87,6 @@ async function reveal(event: Event): Promise<void> {
   })
 }
 onMounted(() => {
-  if (appMode.mode !== 'video') { ready.value = true; finishTimer = setTimeout(dismiss, 850); return }
   // Bound the splash even when theme IPC or image loading fails.
   deadlineTimer = setTimeout(dismiss, 2200)
   stopTheme = watch(() => theme.loaded, loaded => { if (loaded) selectImage() })
@@ -91,6 +96,7 @@ onBeforeUnmount(dispose)
 
 // 背景色：使用主题背景色，最后按模式兜底
 const bgStyle = computed(() => {
+  if(theme.festive)return {backgroundColor:'#fff5e6'}
   if (appMode.mode === 'novel') return { backgroundColor: '#faf9f6', '--text-primary': '#272722', '--text-muted': '#716f68', '--accent': '#ad302c' }
   if (appMode.mode === 'comic') return { backgroundColor: '#fffaf5', '--text-primary': '#22212a', '--text-muted': '#806753', '--accent': '#b84929' }
   if(!theme.loaded)return {backgroundColor:getComputedStyle(document.documentElement).getPropertyValue('--cczj-boot-bg').trim() || '#ffffff'}
@@ -99,23 +105,24 @@ const bgStyle = computed(() => {
 })
 // The visible splash owns system-bar colours until its exit transition ends.
 const stopSplashSurface = watch(() => bgStyle.value.backgroundColor, color => { document.documentElement.dataset.cczjSplashColor = color }, { immediate: true })
+const emit = defineEmits<{ closed: [] }>()
 function releaseSplashSurface(): void { stopSplashSurface(); delete document.documentElement.dataset.cczjSplashColor }
 onBeforeUnmount(releaseSplashSurface)
 
 </script>
 
 <template>
-  <MotionTransition preset="fade" @after-leave="releaseSplashSurface">
+  <MotionTransition preset="fade" @after-leave="releaseSplashSurface(); emit('closed')">
     <div v-if="show" class="splash-wrap cczj-fixed cczj-items-center cczj-justify-center cczj-flex cczj-z-max"
       :style="bgStyle">
       <div class="splash-brand cczj-motion-ornament" :class="{ ready }">
         <span class="brand-mark">CCZJ</span><span class="brand-caption">{{ APPLICATION_MODES[appMode.mode].caption
           }}</span>
       </div>
-      <Icon v-if="appMode.mode !== 'video'" :name="APPLICATION_MODES[appMode.mode].icon" :size="80"
+      <Icon v-if="appMode.mode !== 'video' && !bgSrc && ready" :name="APPLICATION_MODES[appMode.mode].icon" :size="80"
         class="novel-splash-mark cczj-motion-reveal" />
       <img v-else-if="bgSrc" :src="bgSrc" alt="" decoding="async" fetchpriority="high"
-        class="splash-img cczj-motion-ornament" :class="{ ready, monochrome }" @load="reveal" @error="dismiss" />
+        class="splash-img cczj-motion-ornament" :class="{ ready, monochrome, festive:theme.festive }" @load="reveal" @error="dismiss" />
     </div>
   </MotionTransition>
 </template>
@@ -142,6 +149,7 @@ onBeforeUnmount(releaseSplashSurface)
   transition: opacity var(--cczj-motion-slow) ease-out, transform var(--cczj-motion-emphasis) ease-out;
 }
 
+.splash-img.festive { width:min(34vw,180px);height:auto;margin-bottom:24px; }
 .splash-img.ready {
   opacity: .9;
   transform: translateY(0) scale(1);

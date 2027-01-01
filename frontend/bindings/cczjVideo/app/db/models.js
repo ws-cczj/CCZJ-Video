@@ -378,6 +378,20 @@ export class GlobalTypeRow {
      * @param {Partial<GlobalTypeRow>} [$$source = {}] - The source object to create the GlobalTypeRow.
      */
     constructor($$source = {}) {
+        if (!("Hidden" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["Hidden"] = false;
+        }
+        if (!("DefaultBlocked" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["DefaultBlocked"] = false;
+        }
         if (!("Id" in $$source)) {
             /**
              * @member
@@ -1125,6 +1139,41 @@ export class TableStat {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new TableStat(/** @type {Partial<TableStat>} */($$parsedSource));
+    }
+}
+
+export class VideoPrivacyState {
+    /**
+     * Creates a new VideoPrivacyState instance.
+     * @param {Partial<VideoPrivacyState>} [$$source = {}] - The source object to create the VideoPrivacyState.
+     */
+    constructor($$source = {}) {
+        if (!("Unlocked" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["Unlocked"] = false;
+        }
+        if (!("Failure" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["Failure"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new VideoPrivacyState instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {VideoPrivacyState}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new VideoPrivacyState(/** @type {Partial<VideoPrivacyState>} */($$parsedSource));
     }
 }
 

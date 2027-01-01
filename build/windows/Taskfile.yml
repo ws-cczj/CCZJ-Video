@@ -17,7 +17,7 @@ tasks:
   generate:icons:
     summary: Generate build/windows/icon.ico from build/appicon.png
     cmds:
-      - wails3 generate icons -input build/appicon.png -windowsfilename build/windows/icon.ico
+      - wails3 generate icons -input build/appicon.png -windowsfilename build/windows/icon.ico -macfilename .cache/windows-build.icns
 
   generate:syso:
     summary: Generate the Windows resource .syso (icon + manifest + version info)

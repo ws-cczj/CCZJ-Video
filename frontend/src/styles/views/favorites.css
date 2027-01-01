@@ -11,7 +11,7 @@
   font-size: calc(22rem / 14);
   @apply cczj-font-bold;
   margin: 0 0 4px;
-  @apply cczj-text-accent;
+  @apply cczj-text-accent-readable;
 }
 
 .page-header .desc {
@@ -50,7 +50,7 @@
 }
 
 .placeholder-card:hover {
-  @apply cczj-border-primary cczj-text-accent;
+  @apply cczj-border-primary cczj-text-accent-readable;
 }
 
 .placeholder-inner {
@@ -129,7 +129,7 @@
   @apply cczj-gap-4 cczj-px-6-py-4 cczj-rounded-md cczj-transition-fast;
   background: var(--accent-alpha-10);
   border: 1px solid var(--accent);
-  @apply cczj-text-accent cczj-font-medium;
+  @apply cczj-text-accent-readable cczj-font-medium;
 }
 
 .folder-row:hover {
@@ -193,7 +193,7 @@
 }
 
 .folder-actions :deep(.ui-btn):hover {
-  @apply cczj-border-primary cczj-text-accent;
+  @apply cczj-border-primary cczj-text-accent-readable;
 }
 
 .mini-btn-danger:hover {

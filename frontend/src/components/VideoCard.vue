@@ -256,7 +256,7 @@ onBeforeUnmount(() => {
 
 @media (hover:hover) and (pointer:fine) {
 .video-card:hover .title {
-  @apply cczj-text-accent;
+  @apply cczj-text-accent-readable;
 }
 }
 

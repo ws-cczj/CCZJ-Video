@@ -3,24 +3,34 @@ import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(defineProps<{ modelValue: number; min?: number; max?: number; step?: number; ariaLabel: string }>(), { min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 })
-const emit = defineEmits<{ (e: 'update:modelValue', value: number): void; (e: 'change', value: number): void }>()
+const emit = defineEmits<{ (e: 'validity', valid: boolean): void; (e: 'update:modelValue', value: number): void; (e: 'change', value: number): void }>()
 const { t } = useI18n()
 const draft = ref(String(props.modelValue))
 const focused = ref(false)
 const message = ref('')
-const stepValue = computed(() => /^\d+$/.test(draft.value) && Number.isSafeInteger(Number(draft.value)) ? Number(draft.value) : props.modelValue)
+const fractional = computed(() => props.step > 0 && props.step < 1)
+function parsed(): number | undefined {
+  const input = draft.value.trim()
+  const format = fractional.value ? /^-?\d+(?:\.\d{1,3})?$/ : /^-?\d+$/
+  if (!format.test(input) || (props.min >= 0 && input.startsWith('-'))) return
+  const value = Number(input)
+  if (fractional.value ? Number.isSafeInteger(Math.round(value * 1000)) : Number.isSafeInteger(value)) return value
+}
+const stepValue = computed(() => parsed() ?? props.modelValue)
 watch(() => props.modelValue, value => { draft.value = String(value) })
 const rangeHint = computed(() => props.max === Number.MAX_SAFE_INTEGER
   ? t('numericInput.minimum', { min: props.min }) : t('numericInput.range', { min: props.min, max: props.max }))
 function publish(value: number): void {
+  emit('validity', true)
   draft.value = String(value)
   if (value !== props.modelValue) { emit('update:modelValue', value); emit('change', value) }
 }
 function commit(): void {
-  const value = Number(draft.value.trim())
-  if (!/^\d+$/.test(draft.value.trim()) || !Number.isSafeInteger(value)) {
-    draft.value = String(props.modelValue)
-    message.value = t('numericInput.invalid')
+  const value = parsed()
+  if (value === undefined) {
+    if (!fractional.value) draft.value = String(props.modelValue)
+    emit('validity', false)
+    message.value = t(fractional.value ? 'numericInput.invalidDecimal' : 'numericInput.invalid')
     return
   }
   const next = Math.min(props.max, Math.max(props.min, value))
@@ -30,17 +40,18 @@ function commit(): void {
 function stepBy(direction: number): void {
   const value = stepValue.value
   message.value = ''
-  publish(Math.min(props.max, Math.max(props.min, value + direction * props.step)))
+  const next = value + direction * props.step
+  publish(Math.min(props.max, Math.max(props.min, fractional.value ? Math.round(next * 1000) / 1000 : next)))
 }
 </script>
 
 <template>
   <div class="number-field" :class="{ invalid: message }">
     <button type="button" :aria-label="t('numericInput.decrease', { label: ariaLabel })" :disabled="stepValue <= min" @mousedown.prevent @click="stepBy(-1)">−</button>
-    <input v-model="draft" type="text" inputmode="numeric" :aria-label="ariaLabel" :aria-invalid="message ? 'true' : undefined"
-      @input="message = ''" @focus="focused = true" @blur="focused = false; commit()"
+    <input v-model="draft" type="text" :inputmode="min < 0 ? 'text' : fractional ? 'decimal' : 'numeric'" :aria-label="ariaLabel" :aria-invalid="message ? 'true' : undefined"
+      @input="message = ''; emit('validity', parsed() !== undefined)" @focus="focused = true" @blur="focused = false; commit()"
       @keydown.enter.prevent="commit" @keydown.up.prevent="stepBy(1)" @keydown.down.prevent="stepBy(-1)"
-      @keydown.esc="draft = String(modelValue); message = ''" />
+      @keydown.esc="draft = String(modelValue); message = ''; emit('validity', true)" />
     <button type="button" :aria-label="t('numericInput.increase', { label: ariaLabel })" :disabled="stepValue >= max" @mousedown.prevent @click="stepBy(1)">+</button>
     <span v-if="message || focused" class="number-hint" role="status">{{ message || rangeHint }}</span>
   </div>

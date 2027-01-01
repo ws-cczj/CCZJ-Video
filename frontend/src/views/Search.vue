@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sourceCapabilities } from './sources/videoRules'
 import { isAndroidRuntime } from '../api/runtime'
 import { CCZJ } from '../constants/cczj'
 defineOptions({ name: 'Search' })
@@ -75,7 +76,9 @@ const historyHasMore = computed(() => foldedHistoryCount.value < searchHistory.v
 const hideHistoryTerm = (index: number) => !historyExpanded.value && index >= foldedHistoryCount.value
 const editingHistoryTerm=ref('')
 const { editing: managingHistory, finish: finishHistoryManagement, vHoldToEdit } = useHoldToEdit(mobile,undefined,()=>{editingHistoryTerm.value=''}, {dismissOnOutside:true,onEnter:element=>{editingHistoryTerm.value=element.dataset.historyTerm||''}})
-const sourceSearchMode = ref(readStorageBoolean(CCZJ.Settings.sourceSearchMode))
+const preferRemote = ref(readStorageBoolean(CCZJ.Settings.sourceSearchMode))
+const remoteAvailable = computed(()=>sourceCapabilities(sourceStore.sources.find(s=>s.source_key===currentSearchSource.value)?.strategy_config).search)
+const sourceSearchMode = computed(()=>remoteAvailable.value && preferRemote.value)
 const hasKeyword = computed(() => keyword.value.trim().length > 0)
 let searchPageWasDeactivated = false
 // Mount assigns currentSearchSource from the stored/URL source; the watcher below
@@ -488,8 +491,14 @@ function goSearchPage(p: number): void {
   list.search(currentSearchSource.value!, keyword.value.trim(), p)
 }
 
+watch(remoteAvailable,available=>{
+  if(available||!hasSourceSearched.value)return
+  clearSourceResults()
+  if(searchViewActive.value&&keyword.value.trim())void doSearch()
+})
 function toggleSourceSearchMode(): void {
-  sourceSearchMode.value = !sourceSearchMode.value
+  if(!remoteAvailable.value)return
+  preferRemote.value = !preferRemote.value
   writeStorage(CCZJ.Settings.sourceSearchMode, sourceSearchMode.value)
   const repeat = hasSearched.value || hasSourceSearched.value
   hasSearched.value = false
@@ -673,7 +682,7 @@ const isAllCurrentPageSelected = computed(() => {
 
 async function doSourceSearch(page: number = 1): Promise<void> {
   const kw = keyword.value.trim()
-  if (!kw || !currentSearchSource.value) return
+  if (!kw || !currentSearchSource.value || !remoteAvailable.value) return
   const sourceKey = currentSearchSource.value
   cancelSourceSearch()
   const generation = ++sourceSearchGeneration
@@ -939,7 +948,7 @@ function onSourceVideoClick(v: Video): void {
       </div>
       <div class="cczj-mobile-search-scope">
         <SelectDropdown v-model="currentSearchSource" :options="sourceOptions" :disabled="sourceStore.sources.length === 0" :placeholder="t('search.selectSource')" />
-        <button type="button" class="source-search-toggle" :class="{ 'cczj-bg-primary': sourceSearchMode }" :aria-pressed="sourceSearchMode" @click="toggleSourceSearchMode"><span class="checkbox-icon">{{ sourceSearchMode ? '✓' : '○' }}</span><span>{{ t('search.sourceSearch') }}</span></button>
+        <button type="button" class="source-search-toggle" :class="{ 'cczj-bg-primary': sourceSearchMode }" :disabled="!remoteAvailable" :aria-pressed="sourceSearchMode" @click="toggleSourceSearchMode"><span class="checkbox-icon">{{ sourceSearchMode ? '✓' : '○' }}</span><span>{{ t(remoteAvailable?'search.sourceSearch':'rules.localOnly') }}</span></button>
       </div>
     </form>
     <div v-else class="search-bar cczj-flex cczj-gap-2 cczj-mb-4 cczj-p-2">
@@ -957,11 +966,11 @@ function onSourceVideoClick(v: Video): void {
       <button
         class="source-search-toggle cczj-flex cczj-items-center cczj-gap-1 cczj-px-2 cczj-py-1 cczj-border cczj-border-gray-300 cczj-rounded cczj-text-sm cczj-cursor-pointer cczj-transition-colors"
         :class="{ 'cczj-bg-primary cczj-text-white': sourceSearchMode }"
-        :aria-pressed="sourceSearchMode"
+        :disabled="!remoteAvailable" :aria-pressed="sourceSearchMode"
         @click="toggleSourceSearchMode"
       >
         <span class="checkbox-icon">{{ sourceSearchMode ? '✓' : '○' }}</span>
-        <span>{{ t('search.sourceSearch') }}</span>
+        <span>{{ t(remoteAvailable?'search.sourceSearch':'rules.localOnly') }}</span>
       </button>
 
       <div class="input-wrap cczj-flex-1 cczj-relative cczj-flex cczj-items-center">

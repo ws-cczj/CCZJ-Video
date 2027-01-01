@@ -8,7 +8,7 @@ import DanmakuLikeFeedback from './DanmakuLikeFeedback.vue'
 import { danmakuFont, danmakuPixelRatio, danmakuTextPadding } from './textStyle'
 import type { DanmakuItem } from '../../api/danmaku'
 import type { DanmakuPreferences } from './preferences'
-const props=defineProps<{items:DanmakuItem[];offset:number;preferences:DanmakuPreferences;current:number;playing:boolean;interactive:boolean;video:()=>HTMLVideoElement|null}>()
+const props=defineProps<{items:DanmakuItem[];start:number;end:number;offset:number;preferences:DanmakuPreferences;current:number;playing:boolean;interactive:boolean;video:()=>HTMLVideoElement|null}>()
 const canvas=ref<HTMLCanvasElement>()
 const active = useViewActivity(undefined, 'committed')
 const hovered = ref(false)
@@ -157,7 +157,7 @@ function resize(){
  stop()
  draw()
 }
-watch(()=>[props.items,props.offset] as const,()=>{timeline.setItems(props.items,props.offset);schedule()},{immediate:true})
+watch(()=>[props.items,props.offset,props.start,props.end] as const,()=>{timeline.setItems(props.items,props.offset,props.start,props.end);schedule()},{immediate:true})
 watch(()=>[props.preferences.fontFamily,props.preferences.fontWeight,props.preferences.fontSize,
   props.preferences.textStyle,props.preferences.strokeWidth] as const,()=>{bitmaps.clear();schedule()})
 watch(()=>[props.playing,props.preferences] as const,schedule,{deep:true})

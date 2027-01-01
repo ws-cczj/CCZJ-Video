@@ -113,7 +113,7 @@ const props = withDefaults(defineProps<{
 
 const portrait = props.presentation === 'portrait'
 const portraitContent = ref(false)
-const emit = defineEmits(['back', 'prev', 'next', 'toggleFavorite', 'toggleAutoplay', 'showComments', 'swipe', 'swipe-progress', 'swipe-cancel', 'gesture-start', 'media-ready', 'media-error', 'progress', 'ended'])
+const emit = defineEmits(['back', 'prev', 'next', 'toggleFavorite', 'toggleAutoplay', 'showComments', 'swipe', 'swipe-progress', 'swipe-cancel', 'gesture-start', 'media-ready', 'media-presented', 'media-error', 'progress', 'ended'])
 const mediaSession = createPlaybackSession()
 const { t } = useI18n()
 const perf = usePerfStore()
@@ -244,7 +244,10 @@ const {
 // Legacy flags use versioned vp_settings; hold speed and picture fit are durable SQLite settings.
 const {settings,autoPlayEnabled,autoNextEnabled,autoResume:mobileAutoResume,toggleAutoPlay,toggleAutoNext,
   toggleAutoResume:toggleMobileAutoResume,holdSpeed,pictureFit,setHoldSpeed,setPictureFit}=usePlaybackPreferences(()=>props.autoplay,()=>emit('toggleAutoplay'))
-const effectivePictureFit=computed(()=>pictureFit.value==='auto' ? (mobile && portrait && portraitContent.value ? 'cover' : 'contain') : pictureFit.value)
+const portraitFits = ref(false)
+const effectivePictureFit=computed(()=>pictureFit.value==='auto'
+  ? (mobile && portrait && portraitContent.value && portraitFits.value ? 'cover' : 'contain')
+  : pictureFit.value)
 const {read:readSetting,write:writeSetting}=settings
 const {volume,muted,restorePlaybackVolume,setMobileVolume,onWheel,toggleMute,onVolumeInput,
  showVolumeToastRef,showVolumeToast,toastVolumePct}=usePlayerVolume({platform,video:getVideoEl,visible:keepVisible,settings})
@@ -448,7 +451,16 @@ function settleMediaReadiness(video: HTMLVideoElement): void {
   prepared.value = true
   loading.value = false
   stopLoadingStats()
-  emit('media-ready')
+  emit('media-ready', props.videoKey)
+  if (portrait) {
+    const key = props.videoKey
+    // Some hosts do not deliver a presentation callback when paused or
+    // autoplay is blocked. Leave the play and retry controls accessible.
+    if (typeof video.requestVideoFrameCallback !== 'function') emit('media-presented', key, false)
+    else mediaSession.later(() => {
+      if (!firstPresented && prepared.value && key === props.videoKey) emit('media-presented', key, false)
+    }, 450)
+  }
   tryAutoplay(video)
   void prepareAccessories()
 }
@@ -456,7 +468,9 @@ function settleMediaReadiness(video: HTMLVideoElement): void {
 const segmentIssue = ref<BlockedSegment | null>(null)
 let lastMediaProgress = 0
 function noteMediaProgress() { lastMediaProgress = performance.now() }
+const introMs = ref(0)
 const source = createPlaybackSource({
+  introBoundary: milliseconds => { introMs.value = milliseconds },
   progress: noteMediaProgress,
   segmentIssue: issue => { segmentIssue.value = issue },
   streams: streams => { m3u8StreamInfo.value = streams },
@@ -702,6 +716,7 @@ function bindCommonVideoEvents(video: HTMLVideoElement): void {
     if(!firstPresented){
       mediaSession.presentFrame(video,metadata=>{
         firstPresented=true
+        if (portrait) emit('media-presented',props.videoKey,true)
         logStartup('player_first_presented_frame',{media_time:metadata.mediaTime,presented_frames:metadata.presentedFrames})
       })
     }
@@ -1104,6 +1119,12 @@ function syncVideoLayout():void {
   if (mobile && controlsHeight && mobileControlHeight.value !== controlsHeight) mobileControlHeight.value = controlsHeight
   const video=getVideoEl(),host=wrapperRef.value
   if(!video||!host)return
+  if (portrait && mobile) {
+    // Auto may trim a narrow side margin, never the top/bottom subtitle area.
+    const ratio = video.videoWidth / video.videoHeight
+    const viewport = host.clientWidth / host.clientHeight
+    portraitFits.value = ratio >= viewport && ratio <= viewport * 1.09
+  }
   const pip=platform.pip.active(video)||document.body.dataset.playerPip==='1'
   const size=sizeVideoPicture(video,host,pip?'contain':effectivePictureFit.value,mobile)
   const previous=pictureSize.value
@@ -1271,7 +1292,7 @@ defineExpose({ isPlaying:computed(()=>playing.value&&!loading.value&&!casting.va
     <div v-if="!portrait" v-show="mouseInside" @click.stop @dblclick.stop class="player-drag-handle" :title="t('player.dragMoveWindow')" />
 
     <video ref="videoElement" class="native-video" :poster="mobile ? mobileVideoPoster : undefined" playsinline preload="auto" @click="onVideoClick"></video>
-    <PlayerDanmaku v-if="danmakuKey&&accessoriesReady" ref="danmakuRef" :media-key="danmakuKey" :media-title="mediaTitle" :media-year="mediaYear" :media-kind="mediaKind" :episode-label="episodeLabel" :current="current" :duration="duration" :playing="playing&&!loading" :fullscreen="isFullscreen" :mobile="mobile" :host="wrapperRef" :video="getVideoEl"
+    <PlayerDanmaku v-if="danmakuKey&&accessoriesReady" ref="danmakuRef" :media-key="danmakuKey" :intro-ms="introMs" :media-title="mediaTitle" :media-year="mediaYear" :media-kind="mediaKind" :episode-label="episodeLabel" :current="current" :duration="duration" :playing="playing&&!loading" :fullscreen="isFullscreen" :mobile="mobile" :host="wrapperRef" :video="getVideoEl"
       :interactive="!casting&&!fullscreenBusy&&!mobileLocked&&!isPiP&&!errorMsg&&!mobileControlsPinned&&!qualityOpen&&!showVideoInfo&&!showPlaybackSettings&&!showSubtitlePanel&&!showReportAd"
       @prepared="onDanmakuPrepared" />
     <div v-show="!casting && activeSubtitle" class="vp-subtitle" :class="{ 'with-controls': showControls }">

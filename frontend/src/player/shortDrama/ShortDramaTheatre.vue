@@ -1,22 +1,61 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch, onScopeDispose } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { Button, Empty, Skeleton, Spinner } from '../../components/ui'
+import { GetShortDramaHistory } from '../../api/app'
+import { createRequestScope } from '../../api/requestScope'
+import { useGeneration } from '../../composables/useGeneration'
+import { formatPlaybackTime } from '../videoInfoFormat'
+import RemoteImage from '../../components/RemoteImage.vue'
 import Icon from '../../components/Icon.vue'
 import VirtualVideoGrid from '../../components/VirtualVideoGrid.vue'
 import { useSourceStore } from '../../stores/source'
 import { useVideoList } from '../../composables/useVideoList'
 import type { Video } from '../../types'
 
-const props = defineProps<{active:boolean;mobile:boolean}>()
-const emit = defineEmits<{play:[video:Video];random:[]}>()
+const props = defineProps<{active:boolean;mobile:boolean;historyRevision:number}>()
+const emit = defineEmits<{play:[video:Video];random:[];resume:[video:Video,number:number]}>()
 const {t}=useI18n()
 const {currentSourceKey}=storeToRefs(useSourceStore())
+const historyScope=createRequestScope(), historyGeneration=useGeneration()
+type ResumeRow = NonNullable<NonNullable<Awaited<ReturnType<typeof GetShortDramaHistory>>>[number]>
+const recentTitles=shallowRef<ResumeRow[]>([])
+const historyError=ref(false)
+function cancelHistory(){
+  historyGeneration.invalidate()
+  historyScope.cancel()
+}
+async function refreshHistory(){
+  cancelHistory()
+  const source=currentSourceKey.value
+  if(!props.active||!source)return
+  const token=historyGeneration.begin()
+  historyError.value=false
+  try{
+    const rows=await historyScope.run(()=>GetShortDramaHistory(source))
+    if(historyGeneration.isCurrent(token))recentTitles.value=(rows??[]).filter((row):row is ResumeRow=>
+      !!row&&row.source_key===source&&!!row.vod_id&&row.ep_num>0&&Number.isFinite(row.position))
+  }catch{
+    if(historyGeneration.isCurrent(token))historyError.value=true
+  }
+}
+watch([currentSourceKey,()=>props.active,()=>props.historyRevision],([key,visible],prior)=>{
+  if(key!==prior?.[0])recentTitles.value=[]
+  if(visible)void refreshHistory()
+  else cancelHistory()
+},{immediate:true,flush:'post'})
+onScopeDispose(cancelHistory)
 const stale = shallowRef<Video[]>([])
 const list=useVideoList({
   enabled:()=>props.active, remoteShortDrama:true,
-  onDeleted: (vod, source) => { stale.value = stale.value.filter(item => String(item.vod_id) !== vod || (item.source_key || list.sourceKey) !== source) },
+  onDeleted: (vod, source) => {
+    stale.value = stale.value.filter(item => String(item.vod_id) !== vod || (item.source_key || list.sourceKey) !== source)
+    if (source === currentSourceKey.value) {
+      recentTitles.value = recentTitles.value.filter(item => String(item.vod_id) !== vod)
+      void refreshHistory()
+    }
+  },
 })
 const displayed = computed(() => list.sourceKey === currentSourceKey.value ? (list.videos.length ? list.videos : stale.value) : [])
 const pending = computed(() => list.loading || list.refreshing)
@@ -70,7 +109,26 @@ watch([keyword,recent],()=>load())
         <Button class="theatre-random" variant="primary" :aria-label="t('shortDrama.randomPlay')" :disabled="!currentSourceKey" @click="emit('random')"><Icon name="play" :size="16"/><span>{{t('shortDrama.randomPlay')}}</span></Button>
       </div>
     </header>
-    <nav class="theatre-filters cczj-flex cczj-items-center cczj-gap-8" :aria-label="t('shortDrama.catalogFilter')">
+    <section v-if="!keyword && (recentTitles.length||historyError)" class="theatre-resume cczj-mt-6" :aria-label="t('home.continueWatching')">
+      <div class="cczj-flex cczj-items-center cczj-gap-4">
+        <strong>{{t('home.continueWatching')}}</strong>
+        <Button v-if="historyError" variant="text" size="sm" @click="refreshHistory">{{t('history.loadFailed')}} · {{t('common.retry')}}</Button>
+      </div>
+      <div class="resume-strip cczj-flex cczj-gap-5 cczj-overflow-x-auto cczj-py-4">
+        <Button v-for="row in recentTitles" :key="row.vod_id" variant="text" class="resume-item cczj-flex-shrink-0" @click="emit('resume',row,row.ep_num)">
+          <span class="resume-art cczj-relative cczj-w-full cczj-overflow-hidden cczj-rounded-lg cczj-bg-hover">
+            <RemoteImage v-if="row.vod_pic" :src="row.vod_pic" alt="" loading="lazy" poster-thumbnail class="resume-cover cczj-absolute cczj-inset-0 cczj-w-full cczj-h-full"/>
+            <span class="resume-time cczj-absolute cczj-inset-0 cczj-flex cczj-items-end cczj-gap-3 cczj-text-white">
+              <Icon name="play" :size="16"/>{{formatPlaybackTime(row.position)}}
+            </span>
+            <progress v-if="row.duration>0" :value="row.position" :max="row.duration" :aria-label="row.vod_name" class="cczj-absolute cczj-bottom-0 cczj-left-0 cczj-w-full"/>
+          </span>
+          <span class="cczj-w-full cczj-truncate cczj-text-left cczj-font-semibold">{{row.vod_name}}</span>
+          <span class="theatre-meta cczj-w-full cczj-truncate cczj-text-left">{{t('shortDrama.currentEpisode',{num:row.ep_num})}}</span>
+        </Button>
+      </div>
+    </section>
+    <nav class="theatre-filters cczj-flex cczj-flex-wrap cczj-items-center cczj-gap-8" :aria-label="t('shortDrama.catalogFilter')">
       <span v-if="list.remoteName" class="theatre-count">{{list.remoteName}}</span>
       <Button variant="text" :aria-pressed="!recent" @click="recent=false">{{t('shortDrama.allDramas')}}</Button>
       <Button variant="text" :aria-pressed="recent" @click="recent=true">{{t('shortDrama.recentDramas')}}</Button>
@@ -95,6 +153,14 @@ watch([keyword,recent],()=>load())
 </template>
 
 <style scoped>
+.resume-strip { scroll-snap-type:x proximity; }
+.resume-item { width:136px; scroll-snap-align:start; padding:0; color:var(--text-primary); }
+.resume-item :deep(.ui-btn__content) { @apply cczj-w-full cczj-min-w-0 cczj-flex-col cczj-gap-2; }
+.resume-art { aspect-ratio:4 / 5; }
+.resume-cover { object-fit:cover; }
+.resume-time { padding:10px; font-variant-numeric:tabular-nums; background:linear-gradient(transparent 45%,#000c); }
+.resume-item progress { height:4px; accent-color:var(--accent); }
+.drama-theatre-mobile .resume-item { width:clamp(96px,30%,132px); }
 .drama-theatre { --theatre-columns:repeat(auto-fill,minmax(160px,1fr)); --cczj-skeleton-columns:var(--theatre-columns); padding: 24px 30px; scrollbar-width: none; }
 .theatre-toolbar h1 { margin: 0; font-size: calc(24rem / 14); font-weight: 600; }
 .theatre-count,.theatre-meta { color: var(--text-muted); font-size: calc(12rem / 14); }

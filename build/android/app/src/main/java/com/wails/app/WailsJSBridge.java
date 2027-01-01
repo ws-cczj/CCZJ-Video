@@ -55,6 +55,16 @@ public class WailsJSBridge {
         memory.close();
     }
 
+    @JavascriptInterface public void dramaCommand(String message) {
+        WebView v=webView;
+        if (!closed.get() && v!=null && v.getContext() instanceof MainActivity)
+            ((MainActivity)v.getContext()).dramaCommand(message);
+    }
+    @JavascriptInterface public void dramaMove(String owner,float fraction,int duration) {
+        WebView v=webView;
+        if (!closed.get() && v!=null && v.getContext() instanceof MainActivity)
+            ((MainActivity)v.getContext()).dramaMove(owner,fraction,duration);
+    }
     @JavascriptInterface public String playerState() { return player.state(); }
     @JavascriptInterface public String memoryState() { return memory.state(); }
     @JavascriptInterface public String memoryAccessSettings() {
@@ -76,6 +86,15 @@ public class WailsJSBridge {
         if (view == null) return "{}";
         android.content.Context context = view.getContext();
         return context instanceof MainActivity ? ((MainActivity) context).startupState() : "{}";
+    }
+    @JavascriptInterface public void setSpringIcon(boolean enabled) {
+        WebView view = webView;
+        if (view == null) return;
+        view.post(() -> {
+            if (webView == view && view.getContext() instanceof MainActivity) {
+                ((MainActivity) view.getContext()).setSpringIcon(enabled);
+            }
+        });
     }
     @JavascriptInterface public void cacheLaunchBackground(String color) {
         WebView view = webView;

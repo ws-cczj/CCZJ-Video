@@ -57,6 +57,9 @@ func (s *Service) Start(ctx context.Context, req CollectReq) (*CollectStatus, er
 	if source.GetKind() != model.SourceKindVideo {
 		return nil, apperror.New(apperror.Unsupported, "采集只支持视频源")
 	}
+	if req.Mode == "incremental" && !collect.SupportsIncremental(source) {
+		return nil, apperror.New(apperror.Unsupported, "此接口未配置增量时间窗")
+	}
 	if req.Mode != "" && req.Mode != "full" && req.Mode != "incremental" && req.Mode != "once" {
 		return nil, apperror.New(apperror.Validation, "采集模式无效")
 	}

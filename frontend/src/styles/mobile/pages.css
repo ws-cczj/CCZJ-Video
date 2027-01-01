@@ -67,7 +67,7 @@
 .cczj-mobile-shell .cczj-mobile-page .source-card .icon-btn { @apply cczj-flex cczj-flex-col; gap: 5px; @apply cczj-w-full; min-height: 54px; height: auto; padding: 8px 2px; }
 .cczj-mobile-shell .cczj-mobile-page .source-card .icon-btn::after { content: attr(title); @apply cczj-text-sm; line-height: 1.4; @apply cczj-w-full; white-space: normal; overflow-wrap: anywhere; }
 .cczj-mobile-shell .cczj-mobile-page :is(.types-header,.types-actions,.batch-actions,.block-hd) { @apply cczj-flex-wrap cczj-gap-5; }
-.cczj-mobile-shell .cczj-mobile-page :is(.status-card,.types-card,.recycle-page>.block) { @apply cczj-p-7; }
+.cczj-mobile-shell .cczj-mobile-page :is(.types-card,.recycle-page>.block) { @apply cczj-p-7; }
 .cczj-mobile-shell .cczj-mobile-page .recycle-page .block-hd h3 { @apply cczj-hidden; }
 .cczj-mobile-shell .cczj-mobile-page .recycle-page .row { @apply cczj-grid cczj-items-start; grid-template-columns: 44px minmax(0,1fr); }
 .cczj-mobile-shell .cczj-mobile-page .recycle-page .row > :last-child { grid-column: 1/-1; @apply cczj-grid; grid-template-columns: repeat(2,minmax(0,1fr)); }

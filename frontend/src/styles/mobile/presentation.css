@@ -82,7 +82,7 @@
 .cczj-mobile-shell .cczj-mobile-page .history-page .info { @apply cczj-gap-4; }
 .cczj-mobile-shell .cczj-mobile-page .history-page .info .title { @apply cczj-text-base; }
 .cczj-mobile-shell .cczj-mobile-page .history-page .meta-row { gap: 5px; }
-.cczj-mobile-shell .cczj-mobile-page .history-page .meta-row .ui-badge { background: var(--bg-secondary); @apply cczj-text-secondary cczj-border-gray-300 cczj-text-11; }
+.cczj-mobile-shell .cczj-mobile-page .history-page .meta-row .ui-badge--default { background: var(--bg-secondary); @apply cczj-text-secondary; }
 .cczj-mobile-shell .cczj-mobile-page .history-page .group-header { @apply cczj-mb-0; }
 .cczj-mobile-shell .cczj-mobile-page .history-page .group-label { @apply cczj-text-base; }
 .cczj-mobile-shell .cczj-mobile-page .history-page .card-checkbox { min-width: 44px; min-height: 44px; @apply cczj-top-0 cczj-left-0; right: auto; }

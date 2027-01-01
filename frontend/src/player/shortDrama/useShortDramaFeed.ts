@@ -13,6 +13,7 @@ export interface ShortDramaEntry {
   vodId: string
   globalId: number
   episodeIndex: number
+  resumeNumber?: number
   lineIndex?: number
 }
 
@@ -30,6 +31,9 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
   const detail = shallowRef<VideoDetailResponse | null>(null)
   const loading = ref(false), refreshing = ref(false), error = ref('')
   const selecting = ref(false)
+  const pendingIndex = ref<number>()
+  let failedIndex: number | undefined
+  let preparing: { item: Video; promise: Promise<Prepared> } | undefined
   const playbackSource = ref(source.value)
   const series = ref(false), completed = ref(false)
   const effectiveSource = computed(() => entry.value?.sourceKey || source.value)
@@ -56,12 +60,12 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
     return !options.choose || options.choose([item], effectiveSource.value).length > 0
   }
   function adjacentIndex(batch: Video[], delta: number): number {
-    let index = selected.value + delta
+    let index = (pendingIndex.value ?? selected.value) + delta
     while (batch[index] && !eligible(batch[index]!)) index += delta
     return index
   }
   const preparedNext = computed(() => {
-    const next = nextItem.value
+    const next = selecting.value ? null : nextItem.value
     const item = next?.batch[next.index]
     return next && item && eligible(item) ? next : null
   })
@@ -123,13 +127,19 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
   }
 
   function invalidate(clear = true): void {
+    if (selecting.value) {
+      nextGeneration.invalidate()
+      nextRequests.cancel()
+      preparing=undefined
+    }
     if (clear) beforeChange()
     generation.invalidate()
     requests.cancel()
     clearTimeout(deadline); deadline = undefined
-    if (clear) detail.value = null
+    if (clear) { detail.value = null; failedIndex=undefined;preparing=undefined }
     loading.value = false
     refreshing.value = false
+    pendingIndex.value = undefined
     selecting.value = false
     if (clear) completed.value = false
   }
@@ -162,16 +172,23 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
     const chosenLine = result.lines?.find(line => line?.index === entry.value?.lineIndex)
     const available = chosenLine?.episodes?.length ? chosenLine.episodes
       : result.episodes.length ? result.episodes : result.lines?.find(line => line?.episodes?.length)?.episodes ?? []
-    const nextEpisode = Math.min(requestedEpisode, Math.max(0, available.length - 1))
+    const resumeNumber=entry.value?.resumeNumber
+    const resumed = resumeNumber === undefined ? -1 : available.findIndex(ep=>ep.ep_num===resumeNumber)
+    // Episode numbers are provider identifiers, not array indices.
+    if(resumeNumber!==undefined && resumed<0)throw {code:'NOT_FOUND',message:tr('shortDrama.resumeMissing')}
+    const nextEpisode = resumed>=0 ? resumed : Math.min(requestedEpisode, Math.max(0, available.length - 1))
     if (!available[nextEpisode] || !resolveEpisodeUrl(available[nextEpisode])) throw { code: 'UNAVAILABLE', message: tr('shortDrama.noPlayable') }
     return { sourceKey, nextEpisode, detail: { ...result, episodes: available } }
   }
   async function hydrate(item: Video, token: number, requestedEpisode: number) {
-    const next = await readDetail(item, requestedEpisode)
+    const shared = requestedEpisode === 0 && preparing?.item === item ? preparing : undefined
+    const next = await (shared ? shared.promise : readDetail(item, requestedEpisode))
     return generation.isCurrent(token) ? next : undefined
   }
-  function commit(batch: Video[], index: number, next: NonNullable<Awaited<ReturnType<typeof hydrate>>>, staged = false): void {
-    if (!staged) beforeChange()
+  function commit(batch: Video[], index: number, next: NonNullable<Awaited<ReturnType<typeof hydrate>>>): void {
+    beforeChange()
+    failedIndex = undefined
+    pendingIndex.value = undefined
     items.value = batch; selected.value = index; playbackSource.value = next.sourceKey
     episodeIndex.value = next.nextEpisode; completed.value = false; detail.value = next.detail
     emptySource.value = ''; retryBatch = false
@@ -180,22 +197,21 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
     const batch = items.value
     const item = batch[index]
     if (!active.value || !item?.vod_id) return
-    const token = begin(15000)
+    const token = begin(15000,()=>{nextRequests.cancel();preparing=undefined})
     const requestedEpisode = resumeEpisode ? episodeIndex.value : 0
     if (staged) {
-      // Commit presentation identity before I/O. A later swipe can cancel this
-      // detail lookup instead of leaving the old page locked until it returns.
-      beforeChange()
+      // Only navigation advances while loading. Keep the decoder and history
+      // on their committed identity until the new detail has a playable URL.
       selecting.value = true
-      selected.value = index; playbackSource.value = item.source_key || effectiveSource.value
-      episodeIndex.value = 0; completed.value = false; detail.value = null
+      pendingIndex.value = index
+      failedIndex = index
     }
     const started = performance.now()
     retryBatch = false
     try {
       const next = await hydrate(item, token, requestedEpisode)
       if (next) {
-        commit(batch, index, next, staged)
+        commit(batch, index, next)
         void recordDiagnosticEvent('short_drama_detail_ready', { elapsed_ms: Math.round(performance.now() - started), staged })
       }
     } catch (cause) {
@@ -208,7 +224,19 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
         if (recoverMissing) { finish(token); await refresh(); return }
       }
       fail(cause)
-    } finally { if (generation.isCurrent(token)) selecting.value = false; finish(token) }
+    } finally {
+      if (generation.isCurrent(token)) {
+        selecting.value = false
+        pendingIndex.value = undefined
+        if (preparing?.item===item) preparing=undefined
+      }
+      finish(token)
+    }
+  }
+  function cancelSelection():void {
+    if (!selecting.value) return
+    invalidate(false)
+    failedIndex=undefined
   }
   function cancelRefresh(): void {
     if (refreshing.value) invalidate(false)
@@ -217,6 +245,7 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
     if (entry.value) return
     if (!active.value || !source.value) return
     if (loading.value && !force) return
+    failedIndex=undefined
     const token = begin(30000, () => { retryBatch = true }), sourceKey = source.value
     refreshing.value = manual
     series.value = false
@@ -304,6 +333,22 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
     series.value = false; completed.value = false
     if (finished) step('next')
   }
+  // Start the target read during the release animation. The request remains
+  // owned by the adjacent-item scope and never commits presentation by itself.
+  function prepareStep(direction:'previous'|'next') {
+    if (!active.value || series.value || loading.value || (direction==='next' && preparedNext.value)) return
+    const item = items.value[adjacentIndex(items.value,direction==='next'?1:-1)]
+    if (!item || preparing?.item===item) return
+    nextGeneration.invalidate()
+    nextRequests.cancel()
+    const token = nextGeneration.begin()
+    const promise = readDetail(item,0,nextRequests)
+    preparing = {item,promise}
+    // open() consumes the same result at landing, including rejection.
+    void promise.catch(cause=>{
+      if(nextGeneration.isCurrent(token) && !selecting.value) void recordDiagnosticEvent('short_drama_next_failed',{code:normalizeApiError(cause).code})
+    })
+  }
   function step(direction: 'previous' | 'next'): void {
     if (!active.value || (loading.value && !selecting.value)) return
     const delta = direction === 'next' ? 1 : -1
@@ -321,6 +366,10 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
       return
     }
     const index = adjacentIndex(items.value, delta)
+    if (index === selected.value && selecting.value) {
+      invalidate(false); failedIndex = undefined; error.value = ''
+      return
+    }
     if (index >= 0 && index < items.value.length) {
       void recordDiagnosticEvent('short_drama_step', { prepared: false })
       void open(index, false, true, true)
@@ -370,12 +419,12 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
     else void updateCatalog()
   }, { immediate: true })
   watch([detail, episodeIndex, series, active, () => options.playing?.() ?? active.value, () => options.preferenceVersion?.()], async () => {
-    nextGeneration.invalidate(); nextRequests.cancel(); nextItem.value = null
+    nextGeneration.invalidate(); nextRequests.cancel(); nextItem.value = null; preparing = undefined
     if (!active.value || !(options.playing?.() ?? active.value) || series.value || !detail.value) return
     const token = nextGeneration.begin()
     // Only the immediate next title owns a prepared detail; no hidden player
     // or unbounded queue is created. The same choice is consumed by step().
-    const timer = setTimeout(() => { if (nextGeneration.isCurrent(token)) { nextGeneration.invalidate(); nextRequests.cancel() } }, 15000)
+    const timer = setTimeout(() => { if (nextGeneration.isCurrent(token) && !selecting.value) { nextGeneration.invalidate(); nextRequests.cancel(); preparing=undefined } }, 15000)
     try {
       let batch = items.value, index = adjacentIndex(batch, 1), remote: Remote | undefined
       if (!batch[index]) {
@@ -394,16 +443,21 @@ export function useShortDramaFeed(source: Ref<string>, active: Ref<boolean>, bef
         if (!extra.length) return
         batch = [...batch.slice(-19), ...extra]; index = batch.length - extra.length
       }
-      const prepared = await readDetail(batch[index]!, 0, nextRequests)
+      const item = batch[index]!
+      const promise = readDetail(item, 0, nextRequests)
+      preparing = { item, promise }
+      const prepared = await promise
       if (nextGeneration.isCurrent(token)) nextItem.value = { batch, index, prepared, remote }
     } catch (cause) {
       const failure = normalizeApiError(cause)
       if (nextGeneration.isCurrent(token) && failure.code !== 'CANCELLED') void recordDiagnosticEvent('short_drama_next_failed', { code: failure.code })
     }
-    finally { clearTimeout(timer) }
+    finally { clearTimeout(timer); if(nextGeneration.isCurrent(token))preparing=undefined }
   }, { flush: 'post' })
   onScopeDispose(() => { cancelUpdate();invalidate(); nextGeneration.invalidate(); nextRequests.cancel() })
   return { items, selected, episodeIndex, video, episodes, episode, url, detail, loading, selecting, error, playbackSource, effectiveSource, knownEmpty, series, completed, canPrevious, canNext, previousNeighbor, nextNeighbor, nextMedia, refreshing, refresh, cancelRefresh, requestRefresh: () => refresh(true, true), open, selectEpisode, follow, discover, step, ended,
     markWatched:()=>{if(!series.value&&video.value?.vod_id)options.remember?.(playbackSource.value,String(video.value.vod_id))},
-    retry: () => retryBatch || !items.value.length ? refresh(true) : open(selected.value, true) }
+    prepareStep,
+    cancelSelection,
+    retry: () => retryBatch || !items.value.length ? refresh(true) : failedIndex !== undefined ? open(failedIndex,false,true,true) : open(selected.value, true) }
 }

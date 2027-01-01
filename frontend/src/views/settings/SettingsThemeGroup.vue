@@ -10,10 +10,11 @@ defineOptions({ name: 'SettingsThemeGroup' })
 import { computed, onScopeDispose, ref, shallowReactive, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '../../components/Icon.vue'
+import { springIcon } from '../../platform/bootAppearance'
 import { useThemeStore, type ColorPalette } from '../../stores/theme'
 import { useConfirmStore } from '../../stores/confirm'
 import ThemeEditorModal from './ThemeEditorModal.vue'
-import { Button, Spinner } from '../../components/ui'
+import { Button, Spinner, ToggleSwitch } from '../../components/ui'
 import { presentationProfile } from '../../platform/presentation'
 import { useViewActivity } from '../../composables/useViewActivity'
 import { prepareThemeThumbnail, readThemeImageSource } from '../../utils/themeImage'
@@ -181,6 +182,14 @@ function pickTheme(id: string, event: MouseEvent): void {
     <section class="block">
       <h3>{{ t('settings.themeColor') }}</h3>
 
+      <div class="cczj-flex cczj-items-center cczj-gap-6 cczj-py-4">
+        <img :src="springIcon" alt="" width="42" height="42"/>
+        <div class="cczj-flex-1 cczj-min-w-0 cczj-grid cczj-gap-2">
+          <strong>{{t('theme.seasonal')}}</strong>
+          <span class="cczj-text-sm cczj-text-secondary">{{t('theme.seasonHint')}}</span>
+        </div>
+        <ToggleSwitch :model-value="themeStore.seasonalEnabled" :ariaLabel="t('theme.seasonal')" @update:model-value="themeStore.setSeasonal"/>
+      </div>
       <h4 class="sub-title">{{ t('settings.lightThemes') }}</h4>
       <div class="theme-grid cczj-grid">
         <!-- 预设 -->

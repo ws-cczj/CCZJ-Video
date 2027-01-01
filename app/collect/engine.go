@@ -215,7 +215,13 @@ func fetchPageWithRetry(ctx context.Context, apiUrl string, page int, opts Fetch
 			logFn(fmt.Sprintf("请求第 %d 页 (第 %d 次尝试)", page, attempt))
 		}
 		// apiUrl is already operation-specific and must not be rebuilt here.
-		res, err := doFetchShape(ctx, apiUrl, opts.FieldMapping, opts.Response)
+		var res *FetchResult
+		var err error
+		if opts.custom != nil {
+			res, err = opts.custom.fetch(ctx, "list", ruleInput{Page: page, Limit: opts.Limit, Hours: opts.Hours, Cursor: opts.Cursor}, nil)
+		} else {
+			res, err = doFetchShape(ctx, apiUrl, opts.FieldMapping, opts.Response)
+		}
 		if err == nil {
 			return res, nil
 		}
@@ -375,6 +381,10 @@ func (e *Engine) Run() (*RunStats, error) {
 		hours = advCfg.CollectHours
 	}
 
+	opts.custom, _ = e.strategy.(*ruleStrategy)
+	if opts.custom != nil && e.mode == model.CollectModeIncremental && !SupportsIncremental(src) {
+		return finish(apperror.New(apperror.Unsupported, "此接口未配置增量时间窗"))
+	}
 	mode = e.mode
 	if mode == "" || mode == model.CollectModeFull {
 		mode = model.CollectModeFull
@@ -440,6 +450,11 @@ func (e *Engine) Run() (*RunStats, error) {
 	}
 
 	// 拉取第 1 页（带重试）
+	if opts.custom != nil {
+		if err := opts.custom.syncCategories(e.context()); err != nil {
+			return finish(err)
+		}
+	}
 	var firstPage *FetchResult
 	if e.strategy != nil {
 		// The strategy owns both the field names and, for declarative sources,
@@ -457,6 +472,17 @@ func (e *Engine) Run() (*RunStats, error) {
 	}
 
 	pc := firstPage.Pagecount.Int()
+	seenPages := map[string]bool{}
+	if opts.custom != nil {
+		seenPages[pageIdentity(firstPage)] = true
+		opts.Cursor = firstPage.NextCursor
+		if len(firstPage.List) == 0 {
+			if pc > 1 || firstPage.Total > 0 {
+				return finish(apperror.New(apperror.Corrupt, "接口分页与空列表不一致"))
+			}
+			pc = 1
+		}
+	}
 	total := firstPage.Total.Int()
 	// The loop below only ever runs to pc, and a declared envelope that carries
 	// no pagecount decodes to 0 — so a source whose paging field is missing,
@@ -515,7 +541,28 @@ func (e *Engine) Run() (*RunStats, error) {
 			// 运行以"采集完成"收场。
 			e.logWarn(fmt.Sprintf("跳过第%d页: %v", p, err))
 			stats.FetchFailures = append(stats.FetchFailures, p)
+			if opts.custom != nil {
+				break
+			}
 			continue
+		}
+		if opts.custom != nil {
+			if len(page.List) == 0 {
+				if opts.custom.ops["list"].Cursor == "" {
+					stats.FetchFailures = append(stats.FetchFailures, p)
+				}
+				break
+			}
+			key := pageIdentity(page)
+			if seenPages[key] {
+				return finish(apperror.New(apperror.Corrupt, "自定义列表重复返回已采集页"))
+			}
+			seenPages[key] = true
+			if opts.Cursor != "" {
+				opts.Cursor = page.NextCursor
+				pc = page.Pagecount.Int()
+				stats.PagesTotal = pc
+			}
 		}
 		stats.PagesFetched++
 
@@ -548,7 +595,7 @@ func (e *Engine) Run() (*RunStats, error) {
 
 // commitPage 处理并写入一页，把结果记进 stats。
 func (e *Engine) commitPage(stats *RunStats, page int, list []*model.Video) {
-	filtered, err := db.FilterSourceCollectVideos(e.sourceKey, list)
+	filtered, err := db.FilterCollectionPage(e.context(), e.sourceKey, list)
 	if err != nil {
 		e.logWarn(fmt.Sprintf("读取第%d页类型规则失败: %v", page, err))
 		stats.SaveFailures = append(stats.SaveFailures, page)

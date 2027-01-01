@@ -16,5 +16,6 @@ export {
     SourceHealthSample,
     SourceVideoRef,
     TableColumn,
-    TableStat
+    TableStat,
+    VideoPrivacyState
 } from "./models.js";

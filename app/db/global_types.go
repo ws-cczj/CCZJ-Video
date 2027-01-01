@@ -1,10 +1,15 @@
 package db
 
 import (
+	"cczjVideo/app/apperror"
 	"cczjVideo/app/applog"
+	"context"
 	"database/sql/driver"
 	"fmt"
+	"golang.org/x/text/unicode/norm"
+	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jmoiron/sqlx"
@@ -12,6 +17,14 @@ import (
 )
 
 func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("cczj_restricted_title", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		title, _ := args[0].(string)
+		return restrictedTitle(title), nil
+	})
+	sqlite.MustRegisterDeterministicScalarFunction("cczj_restricted_type", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		name, _ := args[0].(string)
+		return initialTypeCollectEnabled(name) == 0, nil
+	})
 	// Reads and incoming pages must compare aliases identically, including old
 	// rows with missing/wrong global_type_id. This pure function does no DB I/O.
 	sqlite.MustRegisterDeterministicScalarFunction("cczj_type_key", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -28,22 +41,36 @@ func catalogTypeVisibilityClause(alias string) string {
 	}
 	// The uncorrelated IN subquery materializes the denied identities once per
 	// read instead of walking category ancestors for every catalog video.
-	return globalTypeVisibilityClause(alias) + fmt.Sprintf(` AND (%[1]s.source_key,%[1]s.source_type_id) NOT IN (
+	unlocked := privacy.unlocked.Load()
+	visibility := sourceTypeVisibilityClause(alias, unlocked)
+	if !unlocked {
+		visibility += " AND NOT cczj_restricted_title(" + alias + ".vod_name)"
+	}
+	return visibility
+}
+
+func sourceTypeVisibilityClause(alias string, unlocked bool) string {
+	return globalTypeVisibilityClause(alias, unlocked) + fmt.Sprintf(` AND (%[1]s.source_key,%[1]s.source_type_id) NOT IN (
 	 WITH RECURSIVE denied_categories(source_key,type_id) AS (
 	 SELECT policy_source_type.source_key,policy_source_type.source_type_id FROM source_types policy_source_type WHERE NOT (%[2]s)
 	 UNION SELECT child.source_key,child.source_type_id FROM source_types child JOIN denied_categories parent ON child.source_key=parent.source_key AND child.parent_type_id=parent.type_id WHERE child.parent_type_id<>'' AND child.parent_type_id<>'0'
-	 ) SELECT source_key,type_id FROM denied_categories)`, alias, globalTypeVisibilityClause("policy_source_type"))
+	 ) SELECT source_key,type_id FROM denied_categories)`, alias, globalTypeVisibilityClause("policy_source_type", unlocked))
 }
 
-func globalTypeVisibilityClause(alias string) string {
-	return fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM global_types denied_type WHERE denied_type.collect_enabled=0 AND (
-		denied_type.id=%[1]s.global_type_id
-		OR cczj_type_key(denied_type.type_name)=cczj_type_key(%[1]s.type_name)
-		OR cczj_type_key(denied_type.type_name)=(SELECT cczj_type_key(mapped_type.type_name) FROM global_types mapped_type WHERE mapped_type.id=%[1]s.global_type_id)))`, alias)
+func globalTypeVisibilityClause(alias string, unlocked bool) string {
+	condition := "collect_enabled=0"
+	if !unlocked {
+		condition += " OR cczj_restricted_type(type_name) OR cczj_type_key(type_name) IN (SELECT type_key FROM hidden_video_types)"
+	}
+	// Compute denied keys once per query, including saved aliases and mapped IDs.
+	return fmt.Sprintf(`(cczj_type_key(%[1]s.type_name) NOT IN (SELECT cczj_type_key(type_name) FROM global_types WHERE %[2]s)
+ AND COALESCE(%[1]s.global_type_id,0) NOT IN (SELECT id FROM global_types WHERE cczj_type_key(type_name) IN (SELECT cczj_type_key(type_name) FROM global_types WHERE %[2]s)))`, alias, condition)
 }
 
 // GlobalTypeRow 全局类型行
 type GlobalTypeRow struct {
+	Hidden         bool   `db:"-"`
+	DefaultBlocked bool   `db:"-"`
 	Id             int    `db:"id"`
 	TypeName       string `db:"type_name"`
 	CollectEnabled int    `db:"collect_enabled"`
@@ -62,12 +89,47 @@ func GetAllGlobalTypes() ([]*GlobalTypeRow, error) {
 		applog.Error("[GlobalTypes] GetAllGlobalTypes failed: %v", err)
 		return nil, err
 	}
-	return rows, nil
+	hidden, err := hiddenTypeKeys(context.Background(), ReadDB())
+	if err != nil {
+		return nil, err
+	}
+	unlocked := privacy.unlocked.Load()
+	visible := rows[:0]
+	for _, row := range rows {
+		row.DefaultBlocked = initialTypeCollectEnabled(row.TypeName) == 0
+		row.Hidden = row.DefaultBlocked || hidden[normalizeTypeName(row.TypeName)]
+		if unlocked || !row.Hidden {
+			visible = append(visible, row)
+		}
+	}
+	return visible, nil
+}
+
+func hiddenTypeKeys(ctx context.Context, executor sqlx.QueryerContext) (map[string]bool, error) {
+	var keys []string
+	if err := sqlx.SelectContext(ctx, executor, &keys, "SELECT type_key FROM hidden_video_types"); err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		out[key] = true
+	}
+	return out, nil
+}
+func hiddenCategory(name string) bool {
+	var hidden bool
+	err := ReadDB().Get(&hidden, "SELECT EXISTS(SELECT 1 FROM hidden_video_types WHERE type_key=?)", normalizeTypeName(name))
+	return err != nil || hidden
 }
 
 // SetGlobalTypeCollectEnabled 设置某个类型的采集状态
 func SetGlobalTypeCollectEnabled(typeName string, enabled bool) error {
 	val := 0
+	if !privacy.unlocked.Load() {
+		if initialTypeCollectEnabled(typeName) == 0 || hiddenCategory(typeName) {
+			return apperror.New(apperror.Validation, "该分类已限制采集")
+		}
+	}
 	if enabled {
 		val = 1
 	}
@@ -136,8 +198,40 @@ func seedDefaultBlockedTypes(tx *sqlx.Tx) error {
 	return nil
 }
 
-// Defaults apply to a new category; an explicit saved choice still takes precedence.
+// Match category labels only. Keep the identity key independent of the
+// classifier so widening the defaults never merges existing switches.
+var explicitCategory = regexp.MustCompile(`色情|情色|成人(影|视|动|漫|专区|内容|福利|综合|写真|直播|向)|^成人$|性爱|性虐|强奸|乱伦|淫乱|淫荡|淫欲|淫秽|淫辱|淫片|黄片|黄网|三级片|三级成人|三级电影|无码|^(日韩|亚洲|欧美|国产|日本)?有码(专区|视频|电影|片)?$|巨乳|爆乳|美乳|裸聊|裸体|裸露|露出系|自慰|口交|肛交|性交|调教系|捆绑调教|制服诱惑|丝袜诱惑|女优|里番|肉番|成人游戏|动漫h$|^h动漫|^h动画|^(香港|港台|欧美|国产|日韩)?三级$|^18禁$|^18[+]$|^r18[x+]?$|^av片$|^av$|^(日本|亚洲|欧美|国产|日韩|港台)av$|^av(专区|电影|视频)$|porn|hentai|nsfw|^xxx$|^adult(s|videos?|movies?|content)?$|^sex(video|movie)?s?$`)
+var categoryVariants = strings.NewReplacer("視", "视", "頻", "频", "區", "区", "綜", "综", "動", "动", "畫", "画", "亂", "乱", "倫", "伦", "強", "强", "姦", "奸", "無", "无", "碼", "码", "黃", "黄", "級", "级", "愛", "爱", "優", "优", "調", "调", "綁", "绑", "誘", "诱", "體", "体", "裡", "里", "國", "国", "歐", "欧", "韓", "韩", "亞", "亚", "絲", "丝", "網", "网", "穢", "秽", "蕩", "荡")
+
+func restrictedCategory(name string) bool {
+	label := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '+' {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, norm.NFKC.String(name))
+	return explicitCategory.MatchString(categoryVariants.Replace(label))
+}
+
+// Metadata imports can supply a source category before the global type sync.
+func ensureCategoryDefault(ctx context.Context, tx *sqlx.Tx, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO global_types(type_name,collect_enabled)
+ SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM global_types WHERE cczj_type_key(type_name)=?)`, name, initialTypeCollectEnabled(name), normalizeTypeName(name))
+	return err
+}
+
+func lockedCategory(name string) bool {
+	return restrictedCategory(name) || restrictedCategory(normalizeTypeName(name))
+}
+
 func initialTypeCollectEnabled(name string) int {
+	if lockedCategory(name) {
+		return 0
+	}
 	key := normalizeTypeName(name)
 	for _, blocked := range defaultBlockedTypeKeys {
 		if key == blocked {
@@ -224,7 +318,7 @@ func GetOrCreateGlobalTypeId(typeName string) (int64, error) {
 		// 包含关系：一个完全包含另一个且长度差不超过 1
 		if strings.Contains(cn, norm) || strings.Contains(norm, cn) {
 			lenDiff := abs(utf8.RuneCountInString(cn) - utf8.RuneCountInString(norm))
-			if lenDiff <= 1 {
+			if lenDiff <= 1 && initialTypeCollectEnabled(c.TypeName) == initialTypeCollectEnabled(typeName) {
 				applog.Info("[GlobalTypes] 模糊匹配: %q -> id=%d (%q)", typeName, c.Id, c.TypeName)
 				return c.Id, nil
 			}
@@ -289,24 +383,31 @@ func SyncGlobalTypesFromSources() (int, error) {
 
 // GetEnabledCollectTypes 获取所有启用了采集的类型
 func GetEnabledCollectTypes() ([]*GlobalTypeRow, error) {
-	var rows []*GlobalTypeRow
-	err := ReadDB().Select(&rows, `SELECT * FROM global_types WHERE collect_enabled = 1 ORDER BY sort ASC, id ASC`)
+	rows, err := GetAllGlobalTypes()
 	if err != nil {
-		applog.Error("[GlobalTypes] GetEnabledCollectTypes failed: %v", err)
 		return nil, err
 	}
-	return rows, nil
+	enabled := rows[:0]
+	for _, row := range rows {
+		if row.CollectEnabled == 1 {
+			enabled = append(enabled, row)
+		}
+	}
+	return enabled, nil
 }
 
 // IsTypeCollectEnabled 检查某个类型是否启用了采集
-// Runtime decisions read saved switches only. Defaults belong to row creation.
+// Unregistered remote labels follow the same defaults as new rows.
 func IsTypeCollectEnabled(typeName string) bool {
 	typeName = strings.TrimSpace(typeName)
 	if typeName == "" {
 		return true
 	}
+	if !privacy.unlocked.Load() && (initialTypeCollectEnabled(typeName) == 0 || hiddenCategory(typeName)) {
+		return false
+	}
 	var enabled bool
-	if err := ReadDB().Get(&enabled, `SELECT COALESCE(MIN(collect_enabled),1) FROM global_types WHERE cczj_type_key(type_name)=?`, normalizeTypeName(typeName)); err != nil {
+	if err := ReadDB().Get(&enabled, `SELECT COALESCE(MIN(collect_enabled),?) FROM global_types WHERE cczj_type_key(type_name)=?`, initialTypeCollectEnabled(typeName), normalizeTypeName(typeName)); err != nil {
 		applog.Error("[GlobalTypes] cannot read type policy: %v", err)
 		return false
 	}

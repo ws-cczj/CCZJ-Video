@@ -136,6 +136,10 @@ func (s *Service) HistoryPosition(ctx context.Context, sourceKey, vodID string, 
 	return position, nil
 }
 
+func (s *Service) HistoryTitles(ctx context.Context) ([]string, error) {
+	return s.store.HistoryTitles(ctx)
+}
+
 // RecentHistory returns hydrated recent watch-history records.
 func (s *Service) RecentHistory(ctx context.Context, limit int) ([]*HistoryItemWithVideo, error) {
 	if limit <= 0 {
@@ -145,11 +149,26 @@ func (s *Service) RecentHistory(ctx context.Context, limit int) ([]*HistoryItemW
 	if err != nil {
 		return nil, err
 	}
+	return historyItems(raw), nil
+}
+
+func (s *Service) ShortDramaHistory(ctx context.Context, key string) ([]*HistoryItemWithVideo, error) {
+	if err := model.ValidateSourceKey(key); err != nil {
+		return nil, apperror.Wrap(apperror.Validation, err, "来源标识无效")
+	}
+	rows, err := s.store.ShortDramaHistory(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return historyItems(rows), nil
+}
+
+func historyItems(raw []db.HistEntry) []*HistoryItemWithVideo {
 	out := make([]*HistoryItemWithVideo, 0, len(raw))
 	for _, r := range raw {
 		out = append(out, &HistoryItemWithVideo{GlobalID: r.GlobalID, SourceKey: r.SourceKey, VodId: r.VodId, EpNum: r.EpNum, Position: r.Position, Duration: r.Duration, UpdatedAt: r.UpdatedAt, VodName: r.VodName, VodPic: r.VodPic, VodRemarks: r.VodRemarks})
 	}
-	return out, nil
+	return out
 }
 
 // DeleteHistoryItem removes a watched episode from its global history.

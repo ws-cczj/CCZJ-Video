@@ -67,6 +67,58 @@ public class MainActivity extends AppCompatActivity {
     public void playThemeReveal(String id,int duration) { runOnUiThread(()->{if(themeReveal!=null)themeReveal.play(id,duration);}); }
     public void cancelThemeReveal(String id) { runOnUiThread(()->{if(themeReveal!=null)themeReveal.cancel(id);}); }
     private WailsJSBridge jsBridge;
+    private CczjDramaSurface drama;
+    private boolean dramaStopped;
+
+    void dramaCommand(String raw) {
+        if (raw == null || raw.length() > 16384) return;
+        final JSONObject command;
+        try { command = new JSONObject(raw); } catch (Exception invalid) { return; }
+        String owner = command.optString("owner");
+        if (!owner.matches("[a-zA-Z0-9-]{1,64}")) return;
+        String action = command.optString("action");
+        // The bridge thread may resolve the local endpoint once. Never do Go I/O
+        // while laying out a frame or dispatching a touch event on the UI thread.
+        String resolved = null;
+        if ("load".equals(action)) {
+            try { resolved = resolveMediaEndpoint(); } catch (Exception ignored) { /* report below */ }
+        }
+        final String endpoint = resolved;
+        runOnUiThread(() -> {
+            if (webView == null || isDestroyed() || isFinishing()) return;
+            String page = webView.getUrl();
+            if (page == null || !page.startsWith("https://wails.localhost/")) return;
+            try {
+                if ("load".equals(action)) {
+                    if (endpoint == null || !webView.isHardwareAccelerated()) throw new IllegalStateException();
+                    if (drama == null) drama = new CczjDramaSurface(this, webView, endpoint);
+                    drama.background(dramaStopped);
+                }
+                if (drama == null) return;
+                if ("release".equals(action)) {
+                    if (drama.owns(owner)) releaseDrama();
+                } else drama.apply(command);
+            } catch (RuntimeException failure) {
+                releaseDrama();
+                webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('cczj:drama',{detail:{owner:"
+                        + JSONObject.quote(owner) + ",revision:" + command.optInt("revision") + ",kind:'error'}}))", null);
+            }
+        });
+    }
+
+    void dramaMove(String owner, float fraction, int duration) {
+        runOnUiThread(() -> {
+            if (drama != null && drama.owns(owner)) drama.move(fraction,duration);
+        });
+    }
+
+    private void releaseDrama() {
+        if (drama == null) return;
+        drama.close();
+        drama = null;
+        if (webView != null) webView.setBackgroundColor(launchBackground());
+    }
+
     private long activityStartedAt;
     private Integer systemBarColor;
     private Integer launchCanvas;
@@ -117,6 +169,33 @@ public class MainActivity extends AppCompatActivity {
             state.put("page_finished_ms", pageFinishedAt);
         } catch (org.json.JSONException ignored) { }
         return state.toString();
+    }
+
+    void setSpringIcon(boolean enabled) {
+        if (isFinishing() || isDestroyed()) return;
+        PackageManager pm = getPackageManager();
+        android.content.ComponentName normal = new android.content.ComponentName(this, "com.wails.app.DefaultLauncher");
+        android.content.ComponentName spring = new android.content.ComponentName(this, "com.wails.app.SpringLauncher");
+        android.content.ComponentName next = enabled ? spring : normal, old = enabled ? normal : spring;
+        int on = PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        int off = PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+        int flag = PackageManager.DONT_KILL_APP;
+        try {
+            int current = pm.getComponentEnabledSetting(next), previous = pm.getComponentEnabledSetting(old);
+            if ((current == on && previous == off) || (!enabled && current == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    && previous == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)) return;
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                pm.setComponentEnabledSettings(java.util.Arrays.asList(
+                    new PackageManager.ComponentEnabledSetting(next, on, flag),
+                    new PackageManager.ComponentEnabledSetting(old, off, flag)));
+            } else {
+                // Keep at least one launcher entry available if a host rejects the second change.
+                pm.setComponentEnabledSetting(next, on, flag);
+                pm.setComponentEnabledSetting(old, off, flag);
+            }
+        } catch (RuntimeException failure) {
+            android.util.Log.w("CCZJ", "Launcher icon update failed", failure);
+        }
     }
 
     public void cacheLaunchBackground(String color) {
@@ -655,6 +734,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                releaseDrama();
                 recordStartupPhase("page_started");
                 pageStartedAt = android.os.SystemClock.elapsedRealtime() - activityStartedAt;
                 pageCommittedAt = pageFinishedAt = 0;
@@ -1401,6 +1481,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();recordStartupPhase("resume");
+        dramaStopped=false;
+        if (drama!=null) drama.background(false);
         if (playerDevice != null) playerDevice.interruption("foreground");
         if (bridge != null) {
             bridge.onResume();
@@ -1419,6 +1501,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();recordStartupPhase("stop");
+        dramaStopped=true;
+        if (drama!=null) drama.background(true);
         if (playerDevice != null && !(Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode())) playerDevice.interruption("background");
         if (systemReceiversRegistered) {
             unregisterSystemEventReceivers();
@@ -1440,6 +1524,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        releaseDrama();
         if(themeReveal!=null){themeReveal.cancel(null);themeReveal=null;}
         if (systemBarAnimator != null) { systemBarAnimator.cancel(); systemBarAnimator = null; }
         if (webFileChooser != null) webFileChooser.cancel();

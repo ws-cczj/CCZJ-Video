@@ -68,6 +68,7 @@ export interface Video {
   vod_play_from?: string
   vod_play_note?: string
   vod_letter?: string
+  vod_class?: string
   vod_tag?: string
   vod_sub?: string
   vod_en?: string

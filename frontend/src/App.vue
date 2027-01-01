@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, computed, defineAsyncComponent, watch } from 'vue'
+import { provide, ref, onMounted, onUnmounted, computed, defineAsyncComponent, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { tr } from './locales'
+import SpringButtonFireworks from './components/SpringButtonFireworks.vue'
+import { useMotionStore } from './stores/motion'
 import TitleBar from './components/TitleBar.vue'
 import { useApplicationMode } from './modes/applicationMode'
 import { APPLICATION_MODES, APPLICATION_MODE_KEYS, modeHome, routeMode } from './modes/definitions'
 import { shortDramaScene } from './player/shortDrama/scene'
 import './player/shortDrama/presentation.css'
+import './styles/spring.css'
 
 import SplashScreen from './components/SplashScreen.vue'
 import ErrorToastStack from './components/ErrorToastStack.vue'
@@ -20,7 +23,7 @@ import SchemaNewerPrompt from './components/SchemaNewerPrompt.vue'
 import LicenseGate from './components/LicenseGate.vue'
 import { useViewActivity } from './composables/useViewActivity'
 import { isMobileRuntime } from './api/runtime'
-import { cacheLaunchBackground } from './platform/bootAppearance'
+import { cacheLaunchBackground, applySeasonIcon } from './platform/bootAppearance'
 import { disposeRecordingObserver, recordDiagnosticEvent, refreshRecordingStatus } from './diagnostics/recording'
 
 // Keep native window visibility current even when the current page has no
@@ -64,7 +67,22 @@ onMounted(() => {
 })
 onUnmounted(() => window.removeEventListener('cczj:android-back', onAndroidBack))
 const theme = useThemeStore()
-watch(()=>!theme.loaded||(appMode.mode==='video'&&(theme.currentId==='__preview__'||theme.pendingSettings>0))?'':appMode.mode==='novel'?'#faf9f6':appMode.mode==='comic'?'#fffaf5':theme.current.palette.bgApp,color=>{if(theme.loaded)cacheLaunchBackground(color,appMode.mode)},{immediate:true})
+const motion = useMotionStore()
+const splashClosed = ref(false)
+provide('splashClosed', splashClosed)
+const inSquare = computed(() => router.currentRoute.value.path === '/new-year')
+const decorated = computed(()=>{
+  const route=router.currentRoute.value
+  return !inSquare.value && theme.currentId === 'happy_new_year' && theme.current.mode==='light'
+    && !route.path.startsWith('/player/') && !/^\/(novel|comic)\/read\//.test(route.path)
+    && shortDramaScene(route,isMobileRuntime())!=='playback'
+})
+watch(decorated,value=>document.documentElement.toggleAttribute('data-cczj-spring',value),{immediate:true})
+onUnmounted(()=>document.documentElement.removeAttribute('data-cczj-spring'))
+watch(()=>theme.loaded?theme.festive:null,enabled=>{
+  if(enabled!==null)void applySeasonIcon(enabled).catch(error=>console.warn('Seasonal icon update failed',error))
+},{immediate:true})
+watch(()=>!theme.loaded||(appMode.mode==='video'&&(theme.currentId==='__preview__'||theme.pendingSettings>0))||inSquare.value?'':decorated.value?'#fff5e6':appMode.mode==='novel'?'#faf9f6':appMode.mode==='comic'?'#fffaf5':theme.current.palette.bgApp,color=>{if(theme.loaded)cacheLaunchBackground(color,appMode.mode)},{immediate:true})
 const errorStore = useErrorStore()
 
 // 立即应用一次默认主题，防止页面初始闪烁
@@ -100,16 +118,17 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="!isMobileRuntime() && !desktopShortDrama && theme.backgroundURL"
+  <div v-if="!isMobileRuntime() && !desktopShortDrama && !inSquare && theme.backgroundURL"
     class="app-wallpaper cczj-fixed cczj-inset-0 cczj-pointer-events-none" aria-hidden="true" />
   <!-- 启动画面 -->
-  <SplashScreen />
+  <SplashScreen @closed="splashClosed = true" />
+  <SpringButtonFireworks v-if="decorated && foreground && motion.allows('feedback')" />
 
   <!-- 投放标记刻意不在这一层：带着它整窗都是投放区，拖到播放器上也会静默装一个扩展包。
        扩展包投放区与主题编辑器图片区分别标记 data-file-drop-target。 -->
-  <div class="app-shell" :class="{ 'app-shell-cinema': desktopShortDrama }" :data-application-mode="appMode.mode">
+  <div class="app-shell" :class="{ 'app-shell-cinema': desktopShortDrama, 'square-night': inSquare }" :data-application-mode="appMode.mode">
     <!-- 自定义标题栏：最顶部一条，背景色与页面主背景一致 -->
-    <TitleBar v-if="!isMobileRuntime()" :cinema="desktopShortDrama" />
+    <TitleBar v-if="!isMobileRuntime()" :cinema="desktopShortDrama" :decorated="decorated" />
 
     <component :is="activeShell" v-if="appMode.loaded" />
 

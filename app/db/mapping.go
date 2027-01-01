@@ -199,6 +199,27 @@ type HistEntry struct {
 	UpdatedAt  string  `json:"updated_at" db:"updated_at"`
 }
 
+const historyTitleSQL = `CASE WHEN g.vod_name<>'' THEN g.vod_name ELSE COALESCE(sv.vod_name,'') END`
+
+func visibleHistorySQL() string {
+	return `FROM watch_history h
+		JOIN global_video g ON h.global_id = g.id
+		LEFT JOIN source_videos sv ON sv.source_key = h.source_key AND sv.source_vod_id = h.vod_id
+		WHERE (` + catalogProjectionFilter("sv") + `) AND NOT EXISTS (SELECT 1 FROM catalog_retirements cr WHERE cr.source_key=h.source_key AND cr.source_vod_id=h.vod_id)`
+}
+
+// HistoryTitles projects only display text, without a per-episode limit.
+func (s *MediaStore) HistoryTitles(ctx context.Context) ([]string, error) {
+	database, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	titles := []string{}
+	q := `SELECT DISTINCT title FROM (SELECT TRIM(` + historyTitleSQL + `) AS title ` + visibleHistorySQL() + `) WHERE title <> ''`
+	err = database.SelectContext(ctx, &titles, q)
+	return titles, err
+}
+
 // GetRecentHistory 获取最近观看历史
 func GetRecentHistory(limit int) ([]HistEntry, error) {
 	return NewMediaStore(DB).GetRecentHistory(context.Background(), limit)
@@ -210,13 +231,40 @@ func (s *MediaStore) GetRecentHistory(ctx context.Context, limit int) ([]HistEnt
 	}
 
 	var entries []HistEntry
-	q := `SELECT h.global_id, h.source_key, h.vod_id, CASE WHEN g.vod_name<>'' THEN g.vod_name ELSE COALESCE(sv.vod_name,'') END AS vod_name, COALESCE(NULLIF(sv.vod_pic,''), NULLIF(g.pic,''), '') AS vod_pic, COALESCE(sv.vod_remarks,'') AS vod_remarks, h.ep_num, h.position, h.duration, h.updated_at
-		FROM watch_history h
-		JOIN global_video g ON h.global_id = g.id
-		LEFT JOIN source_videos sv ON sv.source_key = h.source_key AND sv.source_vod_id = h.vod_id
-		WHERE (` + catalogProjectionFilter("sv") + `) AND NOT EXISTS (SELECT 1 FROM catalog_retirements cr WHERE cr.source_key=h.source_key AND cr.source_vod_id=h.vod_id)
+	q := `SELECT h.global_id, h.source_key, h.vod_id, ` + historyTitleSQL + ` AS vod_name, COALESCE(NULLIF(sv.vod_pic,''), NULLIF(g.pic,''), '') AS vod_pic, COALESCE(sv.vod_remarks,'') AS vod_remarks, h.ep_num, h.position, h.duration, h.updated_at
+		` + visibleHistorySQL() + `
 		ORDER BY h.updated_at DESC, h.id DESC LIMIT ?`
 	err = database.SelectContext(ctx, &entries, q, limit)
+	return entries, err
+}
+
+// ShortDramaHistory selects the newest episode per source-local title before
+// limiting the strip. A completed episode must not resurrect an older one.
+func (s *MediaStore) ShortDramaHistory(ctx context.Context, sourceKey string) ([]HistEntry, error) {
+	database, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clause, args, err := shortDramaCatalogFilter(ctx, sourceKey)
+	if err != nil {
+		return nil, err
+	}
+	q := `WITH ranked AS (
+ SELECT h.global_id,h.source_key,h.vod_id,h.ep_num,h.position,h.duration,h.updated_at,h.id,
+ ROW_NUMBER() OVER(PARTITION BY h.source_key,h.vod_id ORDER BY h.updated_at DESC,h.id DESC) AS latest
+ FROM watch_history h WHERE h.source_key=?
+ )
+ SELECT h.global_id,h.source_key,h.vod_id,h.ep_num,h.position,h.duration,h.updated_at,
+ COALESCE(NULLIF(sv.vod_name,''),g.vod_name,'') AS vod_name,
+ COALESCE(NULLIF(sv.vod_pic,''),g.pic,'') AS vod_pic, COALESCE(sv.vod_remarks,'') AS vod_remarks
+ FROM ranked h JOIN global_video g ON g.id=h.global_id
+ JOIN (SELECT * FROM source_videos WHERE source_key=? AND lifecycle_state='active' AND ` + catalogTypeVisibilityClause("source_videos") + ` AND ` + clause + `) sv
+ ON sv.source_key=h.source_key AND sv.source_vod_id=h.vod_id AND sv.global_id=h.global_id
+ WHERE h.latest=1 AND h.position>5 AND (h.duration<=0 OR h.position<h.duration-1)
+ AND NOT EXISTS (SELECT 1 FROM catalog_retirements cr WHERE cr.source_key=h.source_key AND cr.source_vod_id=h.vod_id)
+ ORDER BY h.updated_at DESC,h.id DESC LIMIT 12`
+	var entries []HistEntry
+	err = database.SelectContext(ctx, &entries, q, append([]any{sourceKey, sourceKey}, args...)...)
 	return entries, err
 }
 

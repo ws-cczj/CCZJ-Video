@@ -47,9 +47,21 @@ func (a *App) SaveWatchHistory(ctx context.Context, req HistoryReq) error {
 	})
 }
 
+func (a *App) GetHistoryTitles(ctx context.Context) ([]string, error) {
+	return runRequest(a, ctx, "video.GetHistoryTitles", func(ctx context.Context) ([]string, error) {
+		return a.media.HistoryTitles(ctx)
+	})
+}
+
 func (a *App) GetRecentHistory(ctx context.Context, limit int) ([]*media.HistoryItemWithVideo, error) {
 	return runRequest(a, ctx, "video.GetRecentHistory", func(ctx context.Context) ([]*media.HistoryItemWithVideo, error) {
 		return a.media.RecentHistory(ctx, limit)
+	})
+}
+
+func (a *App) GetShortDramaHistory(ctx context.Context, sourceKey string) ([]*media.HistoryItemWithVideo, error) {
+	return runRequest(a, ctx, "video.GetShortDramaHistory", func(ctx context.Context) ([]*media.HistoryItemWithVideo, error) {
+		return a.media.ShortDramaHistory(ctx, sourceKey)
 	})
 }
 

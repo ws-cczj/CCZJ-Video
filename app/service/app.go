@@ -6,6 +6,7 @@ import (
 	cacheservice "cczjVideo/app/cache"
 	"cczjVideo/app/cast"
 	CCZJ "cczjVideo/app/cczj"
+	"cczjVideo/app/collect"
 	collectionservice "cczjVideo/app/collection"
 	"cczjVideo/app/danmaku"
 	"cczjVideo/app/db"
@@ -257,11 +258,11 @@ func NewApp() *App {
 		}
 	})
 	a.background = lifecycle.NewGroup()
-	a.details = detail.NewWithContext(a.background.Context(), 90*time.Second)
+	a.networkBudget = netbudget.New(a.background.Context(), netbudget.DefaultPolicy())
+	a.details = detail.NewWithContext(collect.WithRuleBudget(a.background.Context(), a.networkBudget), 90*time.Second)
 	a.media = mediaservice.NewService(db.GetVideoByIdContext, db.NewMediaStore(db.DB), a.details)
 	a.storageClosers.Add("video details", a.media.Close)
 	a.operations = &operation.Metrics{}
-	a.networkBudget = netbudget.New(a.background.Context(), netbudget.DefaultPolicy())
 	a.installedResources = installedresources.New(a.getDataDir)
 	a.update = updateservice.NewService(a.settings, func(name string, data any) {
 		if a.app != nil {
@@ -299,7 +300,7 @@ func NewApp() *App {
 			cancel()
 			return ctx
 		}
-		return a.modeWork().Context()
+		return collect.WithRuleBudget(a.modeWork().Context(), a.networkBudget)
 	})
 	a.sources = sourceservice.NewServiceWithRuntime(a.collection, func(name string, data any) {
 		if a.app != nil {

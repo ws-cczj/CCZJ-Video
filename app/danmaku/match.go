@@ -16,6 +16,7 @@ import (
 )
 
 type MatchRequest struct {
+	IntroMS        int64    `json:"introMs,omitempty"`
 	RetryProviders []string `json:"retryProviders,omitempty"`
 	LocalKey       string   `json:"localKey"`
 	Title          string   `json:"title"`
@@ -68,7 +69,7 @@ func matchFingerprint(request MatchRequest) string {
 // Match probes at most three enabled providers concurrently. A nonempty fallback
 // gives higher-priority probes a brief grace period before binding its pool.
 func (s *Service) Match(ctx context.Context, request MatchRequest) (MatchResult, error) {
-	if strings.TrimSpace(request.LocalKey) == "" || len(request.LocalKey) > 512 || strings.TrimSpace(request.Title) == "" || len(request.Title) > 300 || len(request.Year) > 32 || len(request.Kind) > 128 || len(request.EpisodeLabel) > 256 || request.DurationMS < 0 || request.DurationMS > 86400000 || request.PositionMS < 0 || request.PositionMS > 86400000 {
+	if request.IntroMS < 0 || request.IntroMS > 180000 || strings.TrimSpace(request.LocalKey) == "" || len(request.LocalKey) > 512 || strings.TrimSpace(request.Title) == "" || len(request.Title) > 300 || len(request.Year) > 32 || len(request.Kind) > 128 || len(request.EpisodeLabel) > 256 || request.DurationMS < 0 || request.DurationMS > 86400000 || request.PositionMS < 0 || request.PositionMS > 86400000 {
 		return MatchResult{}, apperror.New(apperror.Validation, "弹幕匹配信息无效")
 	}
 	settings, err := s.store.SourceSettings(ctx)
@@ -95,6 +96,10 @@ func (s *Service) match(ctx context.Context, request MatchRequest, settings Sour
 		}
 		matchLog(ctx, "danmaku match completed", applog.Fields{"provider": provider, "duration_ms": time.Since(began).Milliseconds(), "code": apperror.CodeOf(err), "matched": result.Binding != nil})
 	}()
+	prior, err := s.Binding(ctx, request.LocalKey)
+	if err != nil {
+		return MatchResult{}, err
+	}
 	order := settings.orderedProviders()
 	if len(request.RetryProviders) > 0 {
 		if len(request.RetryProviders) > len(builtinProviders) {
@@ -257,8 +262,12 @@ collect:
 		}
 	}
 	if selected >= 0 {
+		selected = preferAlignedPool(received, selected, request.DurationMS)
 		chosen := received[selected]
-		if err := s.store.SaveBinding(ctx, *chosen.binding); err != nil {
+		if err := s.store.saveMatch(ctx, *chosen.binding, prior); err != nil {
+			if apperror.Is(err, apperror.Conflict) {
+				return MatchResult{}, err
+			}
 			return MatchResult{}, apperror.Wrap(apperror.Storage, err, "保存弹幕匹配失败")
 		}
 		for _, probe := range received {
@@ -469,10 +478,10 @@ func (s *Service) matchEpisodeWindow(ctx context.Context, request MatchRequest, 
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if prior != nil && prior.Episode.Provider == episode.Provider && prior.Episode.EpisodeID == episode.EpisodeID &&
-		(!seriesScopedProvider(episode.Provider) || prior.Episode.SeriesID == episode.SeriesID) {
-		binding.OffsetMS = prior.OffsetMS
-	}
+	binding.LocalDurationMS = request.DurationMS
+	binding.AutoOffsetMS = s.estimateOffset(ctx, request, *episode)
+	binding.TimingMode, binding.OffsetMS = "auto", binding.AutoOffsetMS
+	binding.restoreTiming(prior)
 	if err = ValidateBinding(*binding); err != nil {
 		return nil, nil, "INVALID_EPISODE", err
 	}

@@ -10,6 +10,7 @@ import { useGeneration } from '../composables/useGeneration'
 import { tr } from '../locales'
 import { useRouter } from 'vue-router'
 import { GetRecentHistory, DeleteHistoryByVideo, ClearAllHistory, normalizeApiError } from '../api/app'
+import { useSourceStore } from '../stores/source'
 import { usePosterCacheStore } from '../stores/posterCache'
 import { useErrorStore } from '../stores/error'
 import Icon from '../components/Icon.vue'
@@ -23,6 +24,8 @@ import { useHoldToEdit } from '../mobile/useHoldToEdit'
 import { useConfirmStore } from '../stores/confirm'
 
 const router = useRouter()
+const sourceStore = useSourceStore()
+const sourceNames = computed(() => new Map(sourceStore.sources.map(source => [source.source_key, source.name])))
 const posterCache = usePosterCacheStore()
 const errorStore = useErrorStore()
 const mobile = isMobileRuntime()
@@ -93,6 +96,7 @@ watch(historyActive, active => {
     return
   }
   if (manageMode.value || batchRemoving.value) return
+  void sourceStore.loadSources().catch(error => errorStore.fromError(tr('errors.loadSourcesFailed'), error, 'History.sources'))
   if (mobile && history.value.length) void returnRefresh.schedule(() => reloadHistory())
   else void reloadHistory()
 }, { immediate: true })
@@ -151,7 +155,7 @@ const filteredHistory = computed(() => {
   return dedupedHistory.value.filter((h) => {
     const name = (h.vod_name || posterCache.get(h.source_key, h.vod_id)?.vod_name || '').toLowerCase()
     const src = (h.source_key || '').toLowerCase()
-    return name.includes(kw) || src.includes(kw)
+    return name.includes(kw) || src.includes(kw) || sourceNames.value.get(h.source_key)?.toLowerCase().includes(kw)
   })
 })
 
@@ -457,7 +461,7 @@ function goDetail(h: HistoryItem): void {
               <div class="meta-row cczj-flex cczj-flex-wrap cczj-gap-3">
                 <Badge variant="primary">{{ tr('history.epProgress', { num: h.ep_num }) }}</Badge>
                 <Badge v-if="getWatchPct(h) > 0" variant="success">{{ getWatchPct(h) }}%</Badge>
-                <Badge>{{ h.source_key }}</Badge>
+                <Badge :title="sourceNames.get(h.source_key) || h.source_key">{{ sourceNames.get(h.source_key) || h.source_key }}</Badge>
               </div>
               <div class="time-row cczj-inline-flex cczj-items-center cczj-gap-2 cczj-text-xs cczj-text-muted cczj-mt-auto cczj-pt-2">
                 <Icon name="clock" :size="11" />
@@ -594,5 +598,5 @@ function goDetail(h: HistoryItem): void {
   line-height: 1.4;
   transition: color 0.15s ease;
 }
-.history-card:hover .info .title { @apply cczj-text-accent; }
+.history-card:hover .info .title { @apply cczj-text-accent-readable; }
 </style>

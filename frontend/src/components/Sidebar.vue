@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { springNavigationIcon } from '../platform/bootAppearance'
+import { useThemeStore } from '../stores/theme'
 import { useRouter, useRoute } from 'vue-router'
 import { useSourceStore } from '../stores/source'
 import { useI18n } from 'vue-i18n'
@@ -7,6 +9,7 @@ import Icon from './Icon.vue'
 import { MotionList } from './ui'
 import { videoNavigation } from '../modes/videoNavigation'
 
+const theme=useThemeStore()
 const router = useRouter()
 const route = useRoute()
 const sourceStore = useSourceStore()
@@ -47,7 +50,7 @@ function isActive(path: string): boolean {
         @click="router.push(item.path)"
       >
         <span class="nav-indicator cczj-absolute cczj-left-0 cczj-opacity-0 cczj-transition-fast"></span>
-        <Icon :name="item.icon" :size="18" />
+        <Icon :name="theme.festive ? springNavigationIcon(item.icon) : item.icon" :size="18" />
         <span class="nav-label">{{ item.label }}</span>
       </button>
     </nav>
@@ -69,7 +72,7 @@ function isActive(path: string): boolean {
           @click="router.push(item.path)"
         >
           <span class="nav-indicator cczj-absolute cczj-left-0 cczj-opacity-0 cczj-transition-fast"></span>
-          <Icon :name="item.icon" :size="18" />
+          <Icon :name="theme.festive ? springNavigationIcon(item.icon) : item.icon" :size="18" />
           <span class="nav-label">{{ item.label }}</span>
         </button>
       </MotionList>
@@ -119,7 +122,7 @@ function isActive(path: string): boolean {
 }
 
 .section-label .label-text {
-  @apply cczj-text-accent;
+  @apply cczj-text-accent-readable;
   letter-spacing: 3px;
   @apply cczj-whitespace-nowrap;
 }
@@ -140,12 +143,12 @@ function isActive(path: string): boolean {
 .nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .nav-item:hover {
   background: var(--accent-alpha-15);
-  @apply cczj-text-accent;
+  @apply cczj-text-accent-readable;
 }
 
 .nav-item.active {
   background: var(--accent-alpha-20);
-  @apply cczj-text-accent cczj-font-bold;
+  @apply cczj-text-accent-readable cczj-font-bold;
 }
 
 .nav-item.active .nav-indicator {

@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { springNavigationIcon } from '../platform/bootAppearance'
+import { useThemeStore } from '../stores/theme'
 import { useRoute } from 'vue-router'
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { tr } from '../locales'
 import Icon from '../components/Icon.vue'
+const theme=useThemeStore()
 const route = useRoute()
 const props=defineProps<{path?:string}>()
 const root=ref<HTMLElement>()
@@ -34,7 +37,7 @@ function active(path: string): boolean {
 <template>
   <nav ref="root" class="cczj-mobile-navigation" :aria-label="tr('sidebar.browse')">
     <router-link v-for="item in items" :key="item.path" :to="item.path" :class="{ 'cczj-mobile-navigation-active': active(item.path), 'cczj-mobile-navigation-featured': item.path === '/search' }" :aria-current="active(item.path) ? 'page' : undefined" :aria-label="tr(item.label)">
-      <span class="cczj-mobile-navigation-icon"><Icon :name="item.icon" :size="item.path === '/search' ? 18 : 16" /></span>
+      <span class="cczj-mobile-navigation-icon"><Icon :name="theme.festive ? springNavigationIcon(item.icon) : item.icon" :size="item.path === '/search' ? 18 : 16" /></span>
       <span v-if="item.path !== '/search'" class="cczj-mobile-navigation-label">{{ tr(item.label) }}</span>
     </router-link>
   </nav>

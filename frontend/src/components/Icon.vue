@@ -14,7 +14,9 @@ defineProps<{ name: string; size?: number }>()
     stroke-linecap="round"
     stroke-linejoin="round"
   >
-    <g v-if="name === 'danmaku'"><path d="M4 4h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M6 8h6m3 0h3M6 12h3m3 0h6M6 16h8"/></g>
+    <g v-if="name === 'spring-home'"><path d="M9 2h6M9 19h6m-5 2v1m4-1v1"/><rect x="2" y="5" width="20" height="12" rx="6"/><ellipse cx="12" cy="11" rx="5" ry="6"/></g>
+    <g v-else-if="name === 'spring-star'"><path d="m12 2 3.1 6.2 6.9 1-5 4.9 1.2 6.9-6.2-3.3L5.8 21 7 14.1l-5-4.9 6.9-1Z"/><path d="m12 10 2 2-2 2-2-2Z" fill="currentColor" stroke="none"/></g>
+    <g v-else-if="name === 'danmaku'"><path d="M4 4h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M6 8h6m3 0h3M6 12h3m3 0h6M6 16h8"/></g>
     <g v-else-if="name === 'danmaku-settings'"><path d="M12 19H9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4M6 8h6m3 0h3M6 12h3M6 16h4"/><path d="M14 13v9m6-9v9"/><path d="M12 16h4m2 3h4"/></g>
     <g v-else-if="name === 'source-bilibili'"><rect x="3" y="7" width="18" height="13" rx="3"/><path d="m7 3 3 4m7-4-3 4M8 13l2-1m4 0 2 1m-6 3h4"/></g>
     <g v-else-if="name === 'source-qq'"><path d="M7 4.5 20 11a1.1 1.1 0 0 1 0 2L7 19.5A2 2 0 0 1 4 18V6a2 2 0 0 1 3-1.5Z"/><path d="m10 9 6 3-6 3Z" fill="currentColor" stroke="none"/></g>

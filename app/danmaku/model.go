@@ -44,11 +44,15 @@ type Episode struct {
 }
 
 type Binding struct {
-	LocalKey  string  `json:"localKey"`
-	Episode   Episode `json:"episode"`
-	OffsetMS  int64   `json:"offsetMs"`
-	Confirmed bool    `json:"confirmed"`
-	work      *matchedWork
+	TimingMode      string  `json:"timingMode,omitempty"`
+	AutoOffsetMS    int64   `json:"autoOffsetMs,omitempty"`
+	LocalDurationMS int64   `json:"localDurationMs,omitempty"`
+	LocalKey        string  `json:"localKey"`
+	Episode         Episode `json:"episode"`
+	OffsetMS        int64   `json:"offsetMs"`
+	Confirmed       bool    `json:"confirmed"`
+	work            *matchedWork
+	corrections     map[string]poolCorrection
 }
 
 type matchedWork struct {
@@ -107,6 +111,9 @@ var qqID = regexp.MustCompile(`^[A-Za-z0-9]{5,32}$`)
 
 func ValidateBinding(binding Binding) error {
 	e := binding.Episode
+	if (binding.TimingMode != "" && binding.TimingMode != "auto" && binding.TimingMode != "manual") || binding.AutoOffsetMS < -180000 || binding.AutoOffsetMS > 180000 || binding.LocalDurationMS < 0 || binding.LocalDurationMS > 86400000 {
+		return apperror.New(apperror.Validation, "弹幕校准参数无效")
+	}
 	source := findProvider(e.Provider)
 	if source == nil || !source.validEpisode(e) || !binding.Confirmed || strings.TrimSpace(binding.LocalKey) == "" || len(binding.LocalKey) > 512 || len(e.Title) > 1024 || binding.OffsetMS < -3600000 || binding.OffsetMS > 3600000 || e.DurationMS < 0 || e.DurationMS > 24*60*60*1000 {
 		return apperror.New(apperror.Validation, "请确认具体单集和有效的弹幕来源")

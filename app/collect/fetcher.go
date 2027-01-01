@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"cczjVideo/app/applog"
+	"cczjVideo/app/db"
 	"cczjVideo/app/model"
 	"cczjVideo/app/netstats"
 
@@ -65,6 +66,7 @@ func (f *FlexInt) UnmarshalJSON(b []byte) error {
 func (f FlexInt) Int() int { return int(f) }
 
 type FetchResult struct {
+	NextCursor    string `json:"-"`
 	cmsXML        bool
 	Classes       []Category     `json:"class,omitempty"`
 	RawCount      int            `json:"-"`
@@ -168,6 +170,8 @@ func retryAfter(header string) time.Duration {
 
 // FetchOptions 可选的查询参数
 type FetchOptions struct {
+	custom       *ruleStrategy
+	Cursor       string
 	Limit        int               // 单页条数（0 表示不指定，使用接口默认）
 	Hours        int               // h=N 小时内更新（0 表示不指定）
 	Keyword      string            // wd=xxx 关键词搜索（空表示不指定）
@@ -261,6 +265,9 @@ func FetchWithStrategy(ctx context.Context, strategy SourceStrategy, target stri
 	if strategy == nil {
 		return doFetchContext(ctx, target, nil)
 	}
+	if _, ok := strategy.(*ruleStrategy); ok {
+		return nil, apperror.New(apperror.Validation, "自定义接口需要指定操作")
+	}
 	return doFetchShape(ctx, target, strategy.GetFieldMapping(), shapeOfStrategy(strategy))
 }
 
@@ -271,8 +278,13 @@ func FetchVideoDetailWithStrategy(ctx context.Context, strategy SourceStrategy, 
 	if vodID == "" {
 		return nil, apperror.New(apperror.Validation, "video ID is required")
 	}
-	detailURL := strategy.BuildDetailUrl(vodID)
-	result, err := FetchWithStrategy(ctx, strategy, detailURL)
+	var result *FetchResult
+	var err error
+	if r, ok := strategy.(*ruleStrategy); ok {
+		result, err = r.fetch(ctx, "detail", ruleInput{ID: vodID}, nil)
+	} else {
+		result, err = FetchWithStrategy(ctx, strategy, strategy.BuildDetailUrl(vodID))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +311,24 @@ func FetchVideoDetailWithStrategy(ctx context.Context, strategy SourceStrategy, 
 	}
 	for _, video := range result.List {
 		if video != nil && video.VodId.String() == vodID {
+			if db.RestrictedVideo(video) {
+				return nil, apperror.New(apperror.NotFound, "视频内容受限")
+			}
+			if r, ok := strategy.(*ruleStrategy); ok && video.VodPlayUrl == "" {
+				if play, exists := r.ops["play"]; exists && !play.uses("episode") {
+					resolved, e := r.fetch(ctx, "play", ruleInput{ID: vodID}, nil)
+					if e != nil {
+						return nil, e
+					}
+					if len(resolved.List) != 1 || resolved.List[0].VodPlayUrl == "" {
+						return nil, apperror.New(apperror.Corrupt, "播放接口未返回有效线路")
+					}
+					if db.RestrictedVideo(resolved.List[0]) {
+						return nil, apperror.New(apperror.NotFound, "视频内容受限")
+					}
+					video.VodPlayUrl, video.VodPlayFrom = resolved.List[0].VodPlayUrl, resolved.List[0].VodPlayFrom
+				}
+			}
 			return video, nil
 		}
 	}
@@ -309,6 +339,15 @@ func FetchVideoDetailWithStrategy(ctx context.Context, strategy SourceStrategy, 
 }
 
 func doFetchShape(ctx context.Context, target string, fieldMapping map[string]string, shape *ResponseShape) (output *FetchResult, failure error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+	if err != nil {
+		return nil, apperror.Wrap(apperror.Validation, err, "create request")
+	}
+	req.Header = headers.Clone()
+	return fetchResponse(req, client, fieldMapping, shape, nil)
+}
+func fetchResponse(req *http.Request, transport *http.Client, fieldMapping map[string]string, shape *ResponseShape, custom *ruleCall) (output *FetchResult, failure error) {
+	ctx, target := req.Context(), req.URL.String()
 	began := time.Now()
 	stage := "request"
 	fields := operation.Fields(ctx, applog.Fields{"url": applog.SafeURL(target), "method": "GET", "decoder": "cms", "mapping_sha256": ""})
@@ -331,21 +370,18 @@ func doFetchShape(ctx context.Context, target string, fieldMapping map[string]st
 			applog.InfoFields("source fetch finished", fields)
 		}
 	}()
-	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
-	if err != nil {
-		return nil, apperror.Wrap(apperror.Validation, err, "create request")
+	fields["method"] = req.Method
+	if custom != nil {
+		fields["decoder"] = "custom_json"
+		fields["url"] = req.URL.Host
 	}
-	for k, v := range headers {
-		req.Header[http.CanonicalHeaderKey(k)] = v
-	}
-
-	resp, err := client.Do(req)
+	resp, err := transport.Do(req)
 	if err != nil {
 		return nil, apperror.Wrap(apperror.Unavailable, err, "请求源站失败")
 	}
 	defer resp.Body.Close()
 	fields["http_status"], fields["content_type"], fields["encoding"] = resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding")
-	if resp.Request != nil {
+	if custom == nil && resp.Request != nil {
 		fields["response_url"] = applog.SafeURL(resp.Request.URL.String())
 	}
 	defer func() {
@@ -354,7 +390,13 @@ func doFetchShape(ctx context.Context, target string, fieldMapping map[string]st
 		}
 	}()
 
+	if custom != nil && custom.preview != nil {
+		custom.preview.Status = resp.StatusCode
+	}
 	if resp.StatusCode != http.StatusOK {
+		if custom != nil {
+			target = req.URL.Host
+		}
 		return nil, &HTTPError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After")), URL: target}
 	}
 	stage = "decompress"
@@ -380,6 +422,20 @@ func doFetchShape(ctx context.Context, target string, fieldMapping map[string]st
 
 	stage = "decode"
 	body = bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf})
+	if custom != nil {
+		base := req.URL
+		if resp.Request != nil {
+			base = resp.Request.URL
+		}
+		result, e := custom.decode(ctx, body, base)
+		if e != nil {
+			return nil, e
+		}
+		result.HTTPStatus = resp.StatusCode
+		result.ResponseBytes = len(body)
+		fields["normalized_count"] = len(result.List)
+		return result, nil
+	}
 	trimmed := strings.TrimSpace(string(body))
 	cmsXML := shape == nil && strings.HasPrefix(trimmed, "<") && (strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<rss"))
 	if cmsXML {

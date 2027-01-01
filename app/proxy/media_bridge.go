@@ -74,7 +74,8 @@ func (b *MediaBridge) Endpoint() (string, error) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path, authorized := strings.CutPrefix(r.URL.Path, prefix)
 			handler := b.handlers[path]
-			if path == "/__cczj/ios-hls" {
+			nativeMedia := path == "/__cczj/ios-hls" || path == "/__cczj/android-hls"
+			if nativeMedia {
 				handler = b.handlers["/__cczj/hls"]
 			}
 			if !authorized || handler == nil {
@@ -87,8 +88,11 @@ func (b *MediaBridge) Endpoint() (string, error) {
 				return
 			}
 			forward := r.Clone(r.Context())
-			if path == "/__cczj/ios-hls" {
+			if nativeMedia {
 				forward = forward.WithContext(context.WithValue(forward.Context(), hlsProxyRouteKey{}, prefix+path))
+				if path == "/__cczj/android-hls" {
+					forward = forward.WithContext(context.WithValue(forward.Context(), hlsSniffPlaylistKey{}, true))
+				}
 			}
 			forward.URL.Path = path
 			forward.URL.RawPath = ""

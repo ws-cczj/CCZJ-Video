@@ -523,6 +523,11 @@ function buildDarkPalette(primary: string, overrides: Partial<ColorPalette> = {}
 function finalizePalette(palette: BasePalette, overrides: Partial<ColorPalette>, dark: boolean): ColorPalette {
   const p={...palette,...overrides}
   const card=compositeColor(p.bgCard,p.bgApp)
+  const sidebar = compositeColor(p.bgSidebar, p.bgApp)
+  const hover = compositeColor(p.bgHover, card)
+  const softSurfaces = (overlay: string) => [
+    card, compositeColor(overlay, card), p.bgApp, compositeColor(overlay, p.bgApp),
+  ]
   const selectedBg=overrides.selectedBg ?? perceptualTone(p.accent,dark?.36:.935,.045)
   const selectedText=overrides.selectedText ?? readableForeground(p.accent,[selectedBg])
   const watchedBg=overrides.episodeWatchedBg ?? perceptualTone(p.accent,dark?.31:.955,.018)
@@ -530,11 +535,15 @@ function finalizePalette(palette: BasePalette, overrides: Partial<ColorPalette>,
   const window=windowActionColors(p.accent,p.bgApp)
   return { ...p,
     bgElevated:overrides.bgElevated ?? perceptualTone(p.accent,dark?.285:.995,.008),
-    accentText:overrides.accentText ?? readableForeground(p.accent,[card,compositeColor(p.accentAlpha10,card)]),
-    successText:overrides.successText ?? readableForeground(p.success,[card,compositeColor(p.successAlpha10,card)]),
-    dangerText:overrides.dangerText ?? readableForeground(p.danger,[card,compositeColor(p.dangerAlpha10,card)]),
-    infoText:overrides.infoText ?? readableForeground(p.info,[card,compositeColor(p.infoAlpha10,card)]),
-    warningText:overrides.warningText ?? readableForeground(p.warning,[card,compositeColor(p.warningAlpha10,card)]),
+    textSecondary: overrides.textSecondary ?? readableForeground(p.textSecondary, [card, hover, sidebar]),
+    accentText: overrides.accentText ?? readableForeground(p.accent, [
+      ...softSurfaces(p.accentAlpha10), sidebar, compositeColor(p.accentAlpha15, sidebar),
+      compositeColor(p.accentAlpha20, sidebar), compositeColor(p.accentAlpha20, card),
+    ]),
+    successText:overrides.successText ?? readableForeground(p.success,softSurfaces(p.successAlpha10)),
+    dangerText:overrides.dangerText ?? readableForeground(p.danger,softSurfaces(p.dangerAlpha10)),
+    infoText:overrides.infoText ?? readableForeground(p.info,softSurfaces(p.infoAlpha10)),
+    warningText:overrides.warningText ?? readableForeground(p.warning,softSurfaces(p.warningAlpha10)),
     selectedBg,selectedText,
     selectedBorder:overrides.selectedBorder ?? readableForeground(p.accent,[selectedBg,activeBg],3),
     episodeWatchedBg:watchedBg,
@@ -544,7 +553,7 @@ function finalizePalette(palette: BasePalette, overrides: Partial<ColorPalette>,
     episodeProgress:overrides.episodeProgress ?? readableForeground(p.accent,[watchedBg,activeBg],3),
     btnSoftText:overrides.btnSoftText ?? readableForeground(p.btnSoftText,[compositeColor(p.btnSoft,card)]),
     episodeText:overrides.episodeText ?? readableForeground(p.episodeText,[compositeColor(p.episodeBg,card)]),
-    textMuted:overrides.textMuted ?? mutedOn(card, dark),
+    textMuted:overrides.textMuted ?? readableForeground(mutedOn(card, dark), [card, p.bgApp]),
     btnMin:overrides.btnMin ?? window.fill,btnMinContrast:overrides.btnMinContrast ?? contrastText(overrides.btnMin ?? window.fill),
     btnHide:overrides.btnHide ?? window.fill,btnHideContrast:overrides.btnHideContrast ?? contrastText(overrides.btnHide ?? window.fill),
   }
@@ -590,10 +599,12 @@ const TINT_LEAF_VILLAGE: Partial<ColorPalette> = {
   border: '#c9d4db',
 }
 const TINT_NEW_YEAR: Partial<ColorPalette> = {
-  bgApp: '#f3e3d3',
-  bgCard: 'rgba(227, 166, 160, 0.93)',
-  bgSidebar: 'rgba(217, 136, 128, 0.90)',
-  border: '#e0c4a8',
+  bgApp: '#fff5e6',
+  bgCard: 'rgba(255, 251, 244, 0.94)',
+  bgSidebar: 'rgba(255, 242, 221, 0.95)',
+  bgInput: '#fffaf1',
+  bgHover: '#fbe4cf',
+  border: '#e7c5a2',
   accentContrast: contrastText('#c0392b'),
 }
 const TINT_MOONLIT: Partial<ColorPalette> = {
@@ -697,9 +708,46 @@ export const useThemeStore = defineStore('theme', () => {
   const settingWrites=createSettingsQueue((key,value)=>SetSetting(key,value),(pending,error)=>{pendingSettings.value=pending;saveError.value=error?normalizeApiError(error).message:'';if(error)useErrorStore().fromError(tr('errors.fallbackTitle'),error,'Theme')})
   async function retrySettings(){return settingWrites.retry()}
 
-  const currentId = ref<string>('green')
-  const customThemes = ref<CustomTheme[]>([])
   const loaded = ref(false)
+  const preferredId = ref('green')
+  const previewing = ref(false)
+  const seasonalPreference = ref('auto')
+  const seasonYear = ref(0)
+  const seasonalEnabled = computed(() => seasonalPreference.value !== 'off' &&
+    (!seasonYear.value || seasonalPreference.value !== String(seasonYear.value)))
+  const festive = computed(() => loaded.value && !!seasonYear.value && seasonalEnabled.value)
+  const currentId = computed({
+    get: () => previewing.value ? '__preview__' : festive.value ? 'happy_new_year' : preferredId.value,
+    // ThemeEditorModal only enters and leaves a temporary preview. The saved
+    // selection remains independent of date changes during editing.
+    set: (id:string) => { previewing.value = id === '__preview__' },
+  })
+  let midnight:ReturnType<typeof setTimeout> | undefined
+  function refreshSeason(){
+    clearTimeout(midnight)
+    const now = new Date()
+    const year = now.getFullYear(), month = now.getMonth()
+    seasonYear.value = month < 2 || (month === 2 && now.getDate() === 1) ? year : 0
+    midnight = setTimeout(refreshSeason,new Date(year,month,now.getDate()+1).getTime()-now.getTime()+100)
+  }
+  function stopSeason(){
+    clearTimeout(midnight)
+    document.removeEventListener('visibilitychange',refreshSeason)
+    window.removeEventListener('focus',refreshSeason)
+  }
+  refreshSeason()
+  document.addEventListener('visibilitychange',refreshSeason)
+  window.addEventListener('focus',refreshSeason)
+  onScopeDispose(stopSeason)
+  if(import.meta.hot)import.meta.hot.dispose(stopSeason)
+  function saveSeason(value:string){
+    seasonalPreference.value=value
+    return settingWrites.set(CCZJ.Settings.springAppearance,value)
+  }
+  function setSeasonal(enabled:boolean){
+    return saveSeason(enabled?'auto':'off')
+  }
+  const customThemes = ref<CustomTheme[]>([])
   const launchSplash=ref<SplashImageKey>('green')
   const pluginStore = usePluginStore()
   const wallpaper=createThemeWallpaper(value=>{
@@ -888,12 +936,14 @@ export const useThemeStore = defineStore('theme', () => {
       }
       // Custom themes are loaded above, so their stored id can now be resolved.
       if (typeof id === 'string' && id && (themes.value.some(t => t.id === id) || customThemes.value.some(c => c.id === id))) {
-        currentId.value = id
+        preferredId.value = id
       } else if (typeof id === 'string' && id.startsWith('pack:')) {
         // 扩展包主题：注册表可能还没扫完，先记下 id，等 packs 到货再认回来。
         deferredThemeId.value = id
       }
-      const launchId=deferredThemeId.value||currentId.value
+      const policy=await GetSetting(CCZJ.Settings.springAppearance)
+      seasonalPreference.value=typeof policy==='string' && (policy==='off'||/^\d{4}$/.test(policy)) ? policy : 'auto'
+      const launchId=deferredThemeId.value||preferredId.value
       launchSplash.value=splashForId(launchId)
       if(typeof splash==='string'&&splash)try {
         const saved:unknown=JSON.parse(splash)
@@ -903,6 +953,7 @@ export const useThemeStore = defineStore('theme', () => {
       }catch{/* Older or damaged launch metadata falls back before mounting. */}
     } catch(error) {useErrorStore().fromError(tr('errors.fallbackTitle'),error,'Theme.load')}
     loaded.value = true
+    if(festive.value)launchSplash.value='red'
     void pluginStore.ensureLoaded()
     apply()
   }
@@ -923,14 +974,16 @@ export const useThemeStore = defineStore('theme', () => {
     // selection after a later reveal has already completed.
     const splashKey=splashForId(id)
     void settingWrites.set(CCZJ.Settings.themeSplash,JSON.stringify({themeId:id,key:splashKey}))
+    const seasonSaved=festive.value && id!=='happy_new_year' ? saveSeason(String(seasonYear.value)) : Promise.resolve(true)
     const saved = settingWrites.set(CCZJ.Settings.themeID,id)
     launchSplash.value=splashKey
     await reveal.run(() => {
-      currentId.value = id
+      previewing.value=false
+      preferredId.value = id
       deferredThemeId.value = ''
       apply()
     }, origin, motion.allows('pages') ? motion.tokenMs('--cczj-motion-reveal') : 0)
-    return saved
+    return await saved && await seasonSaved
   }
 
   // ---- 把调色板写入 CSS 变量 ----
@@ -1050,7 +1103,10 @@ export const useThemeStore = defineStore('theme', () => {
   async function deleteCustom(id: string): Promise<void> {
     customThemes.value = customThemes.value.filter(c => c.id !== id)
     if(!await persistCustoms())return
-    if (currentId.value === id) await setTheme('green')
+    if (preferredId.value === id) {
+      if(festive.value){ preferredId.value='green';await settingWrites.set(CCZJ.Settings.themeID,'green') }
+      else await setTheme('green')
+    }
   }
 
   async function renameCustom(id: string, name: string): Promise<void> {
@@ -1166,10 +1222,11 @@ export const useThemeStore = defineStore('theme', () => {
   watch(themes, (list) => {
     if (!deferredThemeId.value) return
     if (!list.some(t => t.id === deferredThemeId.value)) return
-    currentId.value = deferredThemeId.value
+    preferredId.value = deferredThemeId.value
     deferredThemeId.value = ''
   })
 
+  watch(festive, active=>{launchSplash.value=splashForId(active?'happy_new_year':preferredId.value)})
   watch([currentId, customThemes, packAssets], () => apply(), { deep: true })
   // 扩展包被禁用或删除时 current 整体回落，但上面三个源都没动。
   watch(() => current.value.id, () => apply())
@@ -1177,7 +1234,7 @@ export const useThemeStore = defineStore('theme', () => {
   return {
     saveError,pendingSettings,retrySettings,
     themes,
-    currentId,
+    currentId, festive, seasonalEnabled, setSeasonal,
     current,
     customThemes,
     loaded,

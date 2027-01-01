@@ -4,6 +4,7 @@ package backup
 
 import (
 	CCZJ "cczjVideo/app/cczj"
+	"cczjVideo/app/collect"
 	"cczjVideo/app/files"
 	"cczjVideo/app/payload"
 	"context"
@@ -333,7 +334,7 @@ func (s *Service) mergeSources(writer *db.BackupWriter, sources []*model.Source,
 			continue
 		}
 		key := strings.TrimSpace(source.SourceKey)
-		if model.ValidateSourceKey(key) != nil || model.ValidateSourceKind(source.GetKind()) != nil {
+		if model.ValidateSourceKey(key) != nil || model.ValidateSourceKind(source.GetKind()) != nil || collect.ValidateVideoRules(source) != nil {
 			result.SourcesSkipped++
 			continue
 		}

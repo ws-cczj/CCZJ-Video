@@ -86,6 +86,20 @@ func fetchSearch(ctx context.Context, strategy SourceStrategy, keyword string, p
 		return nil, err
 	}
 	options.report("fetching_list", 0, 0)
+	if r, ok := strategy.(*ruleStrategy); ok {
+		result, err := r.page(ctx, "search", ruleInput{Page: page, Keyword: keyword, Limit: options.pageSize})
+		if err == nil {
+			for _, v := range result.List {
+				if v.TypeName == "" && v.TypeId.String() != "" {
+					if err = r.syncCategories(ctx); err != nil {
+						return nil, err
+					}
+					break
+				}
+			}
+		}
+		return result, err
+	}
 	remote, err := fetchSearchPage(ctx, strategy, keyword, page, options.pageSize)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

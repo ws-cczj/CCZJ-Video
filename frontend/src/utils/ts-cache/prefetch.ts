@@ -21,6 +21,17 @@ let buffered: [number, number][] = []
 const timelineByKey = new Map<string, SegmentInfo[]>()
 let currentIndex = 0
 let warmups = 0
+// One handoff survives the episode index reset. Never pin segment data.
+let preparedStart: {root:string;first:string;variant:string;until:number} | undefined
+export function hasWarmStart(url:string): boolean {
+  const hint=preparedStart
+  if(!hint)return false
+  if(hint.until<performance.now() || !cacheHas(hint.first)){preparedStart=undefined;return false}
+  return hint.root===url
+}
+export function warmVariant(url:string): string | undefined {
+  return hasWarmStart(url) ? preparedStart?.variant : undefined
+}
 let lastRedundancy = DEFAULT_REDUNDANCY
 let redundancyAt = 0
 let stallAt = 0
@@ -215,7 +226,9 @@ function pump(): void {
     stallAt > 0 ? stallAt + 1500 : Infinity,
   ) : Infinity
   const assisting = now >= assistAt
+  const wasReplenishing = lastSnapshot.replenishing
   lastSnapshot = { inventory, available, seconds: Math.max(0, seconds), redundancy: lastRedundancy, minimum: MIN_INVENTORY, target, replenishing, assisting, pending }
+  if (wasReplenishing && !replenishing) fireListeners()
   if (!replenishing) return
   for (const controller of prefetchState.prefetchControllers) controller.abort()
   let retryAt = Infinity
@@ -291,7 +304,7 @@ export function notifyCurrentTs(url: string): void {
   wake()
   const next = session.episodes[session.currentEpIdx + 1]
   const nextKey = next ? epKeyFrom(next, session.currentEpIdx + 1) : ''
-  if (nextKey && nextWarmup !== nextKey && !lastSnapshot.replenishing && episodeIndex.timeline.length - currentIndex <= MIN_INVENTORY) {
+  if (nextKey && next && !hasWarmStart(next.ep_url) && nextWarmup !== nextKey && !lastSnapshot.replenishing && episodeIndex.timeline.length - currentIndex <= MIN_INVENTORY) {
     nextWarmup = nextKey
     void prefetchNextEpisode(2).catch(() => { if (nextWarmup === nextKey) nextWarmup = '' })
   }
@@ -329,18 +342,29 @@ export async function prefetchNextEpisode(count: number): Promise<number> {
 /** Warm only the next item; current inventory and playback retain precedence. */
 export async function prefetchMediaStart(episode: EpisodeLite, signal: AbortSignal, idle = false): Promise<number> {
   if (!/\.m3u8(?:$|[?#])/i.test(episode.ep_url)) return 0
-  const eligible = () => !signal.aborted && warmups === 0 && transferCounts().foreground === 0 && (idle ? !session.transportActive : session.transportActive && !lastSnapshot.replenishing && lastSnapshot.inventory >= MIN_INVENTORY + lastSnapshot.redundancy)
+  // Short episodes may have fewer fragments than the normal reserve.
+  // Once every remaining fragment is contiguous, there is nothing left to refill.
+  const eligible = () => {
+    if (signal.aborted || warmups || transferCounts().foreground || prefetchState.foregroundActive) return false
+    if (idle) return !session.transportActive
+    if (!session.transportActive || session.playbackSeeking || stallAt || lastSnapshot.replenishing) return false
+    const remaining = episodeIndex.timeline.length - currentIndex
+    if (remaining <= 0) return false
+    return lastSnapshot.inventory >= Math.min(remaining, MIN_INVENTORY + lastSnapshot.redundancy)
+  }
+  const deadline = performance.now() + 12_000
   if (!eligible()) await new Promise<void>((resolve, reject) => {
-    const done = () => { off(); signal.removeEventListener('abort', abort); resolve() }
-    const abort = () => { off(); signal.removeEventListener('abort', abort); reject(abortError()) }
+    const done = () => { clearTimeout(wait); off(); signal.removeEventListener('abort', abort); resolve() }
+    const abort = () => { clearTimeout(wait); off(); signal.removeEventListener('abort', abort); reject(abortError()) }
+    const wait = setTimeout(done, 12_000)
     const off = onStateChange(() => { if (eligible()) done() })
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort(); else if (eligible()) done()
   })
-  if (signal.aborted) return 0
+  if (!eligible() || performance.now() >= deadline || hasWarmStart(episode.ep_url)) return 0
   warmups++
   const controller = new AbortController(), abort = () => controller.abort(), generation = prefetchState.cacheSession
-  const timeout = setTimeout(abort, 12_000)
+  const timeout = setTimeout(abort, Math.max(1, deadline - performance.now()))
   signal.addEventListener('abort', abort, { once: true }); prefetchState.prefetchControllers.add(controller)
   const currentCache = cacheWriteGuard()
   let warmed = 0, bytes = 0
@@ -348,22 +372,31 @@ export async function prefetchMediaStart(episode: EpisodeLite, signal: AbortSign
     const root = proxyHlsURL(episode.ep_url)
     const scope = playlistScope(epKeyFrom(episode), root)
     let url = new URL(root, location.href).href
+    let selectedVariant = ''
     let parsed = await fetchAndParseM3u8(url, controller.signal, scope)
     for (let depth = 0; parsed.isMaster && depth < 3; depth++) {
       if (!currentCache()) return 0
       const variant = parsed.streamInfo.slice().sort((a, b) => a.bandwidth - b.bandwidth)[0]?.url || parsed.variantUrls[0]
       if (!variant) return 0
+      if (depth===0) selectedVariant = variant
       url = variant; parsed = await fetchAndParseM3u8(url, controller.signal, scope)
     }
     if (parsed.isMaster || /#EXT-X-BYTERANGE|#EXT-X-MAP:[^\n]*BYTERANGE/.test(parsed.text)) return 0
     const map = parsed.text.match(/#EXT-X-MAP:[^\n]*URI="([^"]+)"/)
     for (const segment of [...(map ? [new URL(map[1]!, url).href] : []), ...parsed.urls.slice(0, 2)]) {
       if (controller.signal.aborted || !currentCache() || generation !== prefetchState.cacheSession) break
-      if (session.transportActive && lastSnapshot.replenishing) break
+      if (bytes >= 8 * 1024 * 1024 || (session.transportActive && (lastSnapshot.replenishing || stallAt || session.playbackSeeking))) break
       const lease = acquireSegment({ url: segment, purpose: 'warmup', episodeKey: epKeyFrom(episode), maxBytes: 8 * 1024 * 1024 - bytes, timeoutMs: 12_000 })
       const stop = () => lease.release()
       controller.signal.addEventListener('abort', stop, { once: true })
-      try { const result = await lease.promise; bytes += result.buffer.byteLength; warmed++ }
+      try {
+        const result = await lease.promise
+        bytes += result.buffer.byteLength
+        warmed++
+        if (segment===parsed.urls[0] && !controller.signal.aborted && currentCache() && cacheHas(segment)) {
+          preparedStart={root:episode.ep_url,first:segment,variant:selectedVariant,until:performance.now()+120_000}
+        }
+      }
       finally { controller.signal.removeEventListener('abort', stop); lease.release() }
     }
     return warmed
