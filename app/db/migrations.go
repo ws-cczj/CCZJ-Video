@@ -108,7 +108,9 @@ var migrations = []migration{
 		var names []string
 		query := "SELECT type_name FROM global_types"
 		for _, table := range []string{"source_types", "source_videos"} {
-			ok, err := tableExists(tx, table)
+			var ok bool
+			// Early catalogs may contain only the source and video identities.
+			err := tx.Get(&ok, "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='type_name')", table)
 			if err != nil {
 				return err
 			}

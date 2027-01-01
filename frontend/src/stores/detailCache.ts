@@ -163,6 +163,7 @@ function trim(entries: Record<string, StoredDetailEntry>): void {
     detailBytes, (a, b) => b.accessedAt - a.accessedAt)
 }
 
+// Decode and validate stored identity independently of the live catalog policy.
 export async function readDetailCache(
   sourceKey: string,
   vodId: string,
@@ -184,6 +185,21 @@ export async function readDetailCache(
     return null
   }
 
+  // A hit refreshes recency and is therefore the LRU signal.
+  entry.accessedAt = Date.now()
+  persistDetails.schedule()
+  return detail
+}
+
+// Only policy-approved details may be displayed or used for poster backfill.
+export async function readVisibleDetailCache(sourceKey: string, vodId: string, globalId = 0): Promise<VideoDetailResponse | null> {
+  const epoch = generation
+  const detail = await readDetailCache(sourceKey, vodId, globalId)
+  if (!detail?.video || epoch !== generation) return null
+  const entries = detailEntries()
+  const key = makeKey(sourceKey, vodId, globalId)
+  const entry = entries[key]
+  if (!entry) return null
   const video = detail.video
   try {
     const allowed = await AppMod.CanReadCachedVideo({
@@ -196,9 +212,6 @@ export async function readDetailCache(
     return null
   }
 
-  // A hit refreshes recency and is therefore the LRU signal.
-  entry.accessedAt = Date.now()
-  persistDetails.schedule()
   return detail
 }
 

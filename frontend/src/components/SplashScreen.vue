@@ -43,6 +43,7 @@ let finishTimer: ReturnType<typeof setTimeout> | undefined
 let deadlineTimer: ReturnType<typeof setTimeout> | undefined
 let stopTheme: (() => void) | undefined
 let revealFrame = 0
+let decodeDeadline: ReturnType<typeof setTimeout> | undefined
 function selectImage(): void {
   if (disposed || bgSrc.value) return
   stopTheme?.()
@@ -63,6 +64,7 @@ function dispose(): void {
   disposed = true
   clearTimeout(finishTimer)
   clearTimeout(deadlineTimer)
+  clearTimeout(decodeDeadline)
   stopTheme?.()
   cancelAnimationFrame(revealFrame)
 }
@@ -72,7 +74,12 @@ async function finishStartup():Promise<void> {
 }
 async function reveal(event: Event): Promise<void> {
   const began = performance.now()
-  try { await (event.target as HTMLImageElement).decode() } catch { /* onload image is still usable */ }
+  // A loaded image can still paint if decoding stalls behind a large wallpaper.
+  const image = event.target as HTMLImageElement
+  try {
+    await Promise.race([image.decode(), new Promise<void>(resolve => { decodeDeadline = setTimeout(resolve, 650) })])
+  } catch { /* onload image is still usable */ }
+  finally { clearTimeout(decodeDeadline) }
   if (disposed) return
   markStartup('image_decode', performance.now() - began)
   // Cached images may decode before their initial opacity has been painted.

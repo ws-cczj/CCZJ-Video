@@ -7,7 +7,7 @@ import { GetVideoDetail } from '../api/video'
 import { tr } from '../locales'
 import { readStorageRecord, removeStorage, trimStorageRecord } from '../platform/storage'
 import { createDebouncedWriter } from '../platform/debouncedWrite'
-import { readDetailCache } from './detailCache'
+import { readVisibleDetailCache } from './detailCache'
 
 /**
  * 单个海报缓存项
@@ -237,7 +237,7 @@ export const usePosterCacheStore = defineStore('posterCache', () => {
 
     const promise = (async () => {
       try {
-        const detail = await readDetailCache(sourceKey, vodId)
+        const detail = await readVisibleDetailCache(sourceKey, vodId)
         if (!current()) return
         const complete = detail?.video && (known.vod_pic || detail.video.vod_pic) && (known.vod_name || detail.video.vod_name)
         const resp = complete ? detail : await scope.run(() => GetVideoDetail({

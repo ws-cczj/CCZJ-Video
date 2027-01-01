@@ -21,7 +21,7 @@ type GlobalTypeItem struct {
 
 // GetGlobalTypes 获取所有全局类型
 func (a *App) GetGlobalTypes() ([]*db.GlobalTypeRow, error) {
-	return db.GetAllGlobalTypes()
+	return db.VisibleGlobalTypes()
 }
 
 // SetGlobalTypeCollectEnabledReq 设置全局类型采集开关请求
@@ -35,7 +35,7 @@ func (a *App) SetGlobalTypeCollectEnabled(req SetGlobalTypeCollectEnabledReq) (b
 	if req.TypeName == "" {
 		return false, apperror.New(apperror.Validation, "type_name is empty")
 	}
-	if err := db.SetGlobalTypeCollectEnabled(req.TypeName, req.Enabled); err != nil {
+	if err := db.SetVisibleTypeCollectEnabled(req.TypeName, req.Enabled); err != nil {
 		return false, err
 	}
 	return true, nil

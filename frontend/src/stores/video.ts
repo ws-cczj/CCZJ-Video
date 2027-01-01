@@ -8,7 +8,7 @@ import { normalizePlayLines } from '../utils/playLines'
 import { useErrorStore } from './error'
 import { tr } from '../locales'
 import { useGeneration } from '../composables/useGeneration'
-import { readDetailCache, writeDetailCache } from './detailCache'
+import { readVisibleDetailCache, writeDetailCache } from './detailCache'
 
 // 首页和最近更新共享当前源的筛选项。换源、失效和销毁都要阻止迟到的成功与失败。
 function filterResource<T>(
@@ -180,7 +180,7 @@ export const useVideoStore = defineStore('video', () => {
     detailLoading.value = true
     try {
       if (!refresh) {
-        const cached = await readDetailCache(sourceKey, vodId, globalId)
+        const cached = await readVisibleDetailCache(sourceKey, vodId, globalId)
         if (request !== pendingDetail) return false
         if (!request.stale && cached?.video) {
           currentVideo.value = cached.video

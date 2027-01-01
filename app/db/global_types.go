@@ -93,12 +93,22 @@ func GetAllGlobalTypes() ([]*GlobalTypeRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	unlocked := privacy.unlocked.Load()
-	visible := rows[:0]
 	for _, row := range rows {
 		row.DefaultBlocked = initialTypeCollectEnabled(row.TypeName) == 0
 		row.Hidden = row.DefaultBlocked || hidden[normalizeTypeName(row.TypeName)]
-		if unlocked || !row.Hidden {
+	}
+	return rows, nil
+}
+
+// VisibleGlobalTypes applies session visibility to the persisted category policy.
+func VisibleGlobalTypes() ([]*GlobalTypeRow, error) {
+	rows, err := GetAllGlobalTypes()
+	if err != nil || privacy.unlocked.Load() {
+		return rows, err
+	}
+	visible := rows[:0]
+	for _, row := range rows {
+		if !row.Hidden {
 			visible = append(visible, row)
 		}
 	}
@@ -122,14 +132,19 @@ func hiddenCategory(name string) bool {
 	return err != nil || hidden
 }
 
-// SetGlobalTypeCollectEnabled 设置某个类型的采集状态
-func SetGlobalTypeCollectEnabled(typeName string, enabled bool) error {
-	val := 0
+// SetVisibleTypeCollectEnabled checks session access before changing collection.
+func SetVisibleTypeCollectEnabled(typeName string, enabled bool) error {
 	if !privacy.unlocked.Load() {
 		if initialTypeCollectEnabled(typeName) == 0 || hiddenCategory(typeName) {
 			return apperror.New(apperror.Validation, "该分类已限制采集")
 		}
 	}
+	return SetGlobalTypeCollectEnabled(typeName, enabled)
+}
+
+// SetGlobalTypeCollectEnabled persists the choice across all equivalent labels.
+func SetGlobalTypeCollectEnabled(typeName string, enabled bool) error {
+	val := 0
 	if enabled {
 		val = 1
 	}
@@ -383,7 +398,7 @@ func SyncGlobalTypesFromSources() (int, error) {
 
 // GetEnabledCollectTypes 获取所有启用了采集的类型
 func GetEnabledCollectTypes() ([]*GlobalTypeRow, error) {
-	rows, err := GetAllGlobalTypes()
+	rows, err := VisibleGlobalTypes()
 	if err != nil {
 		return nil, err
 	}
@@ -403,9 +418,6 @@ func IsTypeCollectEnabled(typeName string) bool {
 	if typeName == "" {
 		return true
 	}
-	if !privacy.unlocked.Load() && (initialTypeCollectEnabled(typeName) == 0 || hiddenCategory(typeName)) {
-		return false
-	}
 	var enabled bool
 	if err := ReadDB().Get(&enabled, `SELECT COALESCE(MIN(collect_enabled),?) FROM global_types WHERE cczj_type_key(type_name)=?`, initialTypeCollectEnabled(typeName), normalizeTypeName(typeName)); err != nil {
 		applog.Error("[GlobalTypes] cannot read type policy: %v", err)
@@ -415,13 +427,16 @@ func IsTypeCollectEnabled(typeName string) bool {
 }
 
 func isGlobalTypeCollectEnabled(globalTypeID int64, typeName string) bool {
-	if !IsTypeCollectEnabled(typeName) {
+	allowed := func(name string) bool {
+		return (privacy.unlocked.Load() || (initialTypeCollectEnabled(name) != 0 && !hiddenCategory(name))) && IsTypeCollectEnabled(name)
+	}
+	if !allowed(typeName) {
 		return false
 	}
 	if globalTypeID > 0 {
 		var mapped string
 		if err := ReadDB().Get(&mapped, `SELECT type_name FROM global_types WHERE id = ?`, globalTypeID); err == nil {
-			return IsTypeCollectEnabled(mapped)
+			return allowed(mapped)
 		}
 	}
 	return true

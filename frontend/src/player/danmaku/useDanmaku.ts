@@ -118,10 +118,10 @@ export function useDanmaku(deps: { introMs?: () => number; key: () => string; cu
       if (disposed || token !== windowGeneration || key !== deps.key()) return
       if (value.provider !== binding.value?.episode.provider || value.episodeId !== binding.value?.episode.episodeId) return
       const now = Math.max(0, deps.current() * 1000 - binding.value.offsetMs)
-      if (now + 1 < value.startMs || now > value.endMs) {
+      if ((now + 1 < value.startMs || now > value.endMs) && Math.abs(deps.current() * 1000 - lastRequested) > 1000) {
         windowRequest = null
         loading.value = false
-        if (Math.abs(deps.current() * 1000 - lastRequested) > 1000) void fetchWindow()
+        void fetchWindow()
         return
       }
       if (deps.title && (value.warnings.includes('pool_empty') ||

@@ -735,11 +735,13 @@ export const useThemeStore = defineStore('theme', () => {
     document.removeEventListener('visibilitychange',refreshSeason)
     window.removeEventListener('focus',refreshSeason)
   }
-  refreshSeason()
-  document.addEventListener('visibilitychange',refreshSeason)
-  window.addEventListener('focus',refreshSeason)
-  onScopeDispose(stopSeason)
-  if(import.meta.hot)import.meta.hot.dispose(stopSeason)
+  if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+    refreshSeason()
+    document.addEventListener('visibilitychange',refreshSeason)
+    window.addEventListener('focus',refreshSeason)
+    onScopeDispose(stopSeason)
+    if(import.meta.hot)import.meta.hot.dispose(stopSeason)
+  }
   function saveSeason(value:string){
     seasonalPreference.value=value
     return settingWrites.set(CCZJ.Settings.springAppearance,value)
@@ -988,6 +990,7 @@ export const useThemeStore = defineStore('theme', () => {
 
   // ---- 把调色板写入 CSS 变量 ----
   function apply(): void {
+    if (typeof document === 'undefined') return
     const { palette, mode } = current.value
     // pack:// 引用换成盘上读出的 data URL；还没读到（或包已被删）就当作没有背景图，
     // 表面退回纯色，等缓存到货时由 watch 再重绘一次。
